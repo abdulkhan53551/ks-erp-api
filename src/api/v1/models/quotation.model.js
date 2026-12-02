@@ -2,6 +2,7 @@ const { fetchPageData, buildPagination } = require("../../../utils/pagination");
 const { db } = require("../database");
 const { getContext } = require("../helpers/requestContext");
 const { ApiError } = require("../services/ApiError");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 // Helper to ensure annexure_data is stored as clean JSON string without double stringification
 const formatAnnexureData = (data) => {
@@ -17,40 +18,14 @@ const formatAnnexureData = (data) => {
     return JSON.stringify(data);
 };
 
-// Helper to calculate next consecutive quotation number: QT-YYYY-XXXX
+// Helper to atomically issue next consecutive quotation number inside trx (O(1))
 const calculateNextQuotationNumber = async (firmId, trx = db) => {
-    const currentYear = new Date().getFullYear();
-    const prefix = `QT-${currentYear}-`;
-
-    // Query MAX numerical sequence across ALL quotations for this firm & current year
-    // Extracting numerical suffix so revisions (which have higher table IDs) never mess up sequence calculation!
-    const result = await trx('quotations')
-        .where('firm_id', firmId)
-        .where('quotation_no', 'LIKE', `${prefix}%`)
-        .select(
-            trx.raw("MAX(CAST(SUBSTRING(quotation_no FROM '([0-9]+)$') AS INTEGER)) as max_seq")
-        )
-        .first();
-
-    const maxSeq = result?.max_seq ? parseInt(result.max_seq, 10) : 0;
-
-    // Guarantee that candidate number is truly available for revision 0
-    let candidateSeq = maxSeq + 1;
-    while (true) {
-        const candidateNo = `${prefix}${String(candidateSeq).padStart(4, '0')}`;
-        const existing = await trx('quotations')
-            .where({ firm_id: firmId, quotation_no: candidateNo, revision_no: 0 })
-            .first('id');
-        if (!existing) {
-            return candidateNo;
-        }
-        candidateSeq++;
-    }
+    return issueNextDocumentNumber(firmId, 'quotation', trx);
 };
 
-// Public helper for next quotation number preview
-const fetchNextExpectedQuotationNumber = async (firmId, trx = db) => {
-    return calculateNextQuotationNumber(firmId, trx);
+// Read-only preview helper for next quotation number (O(1))
+const fetchNextExpectedQuotationNumber = async (firmId) => {
+    return previewNextDocumentNumber(firmId, 'quotation');
 };
 
 // Fetch all quotations with filtering and pagination
@@ -347,11 +322,10 @@ const insertQuotation = async (data) => {
             if (defaultBranch) firmBranchId = defaultBranch.id;
         }
 
-        // 1. Lock firm row to serialize concurrent quotation sequence generation
+        // 1. Validate target firm exists
         const firm = await trx('firms')
             .where({ id: firmId })
-            .forUpdate()
-            .first();
+            .first('id');
 
         if (!firm) {
             throw new ApiError({
@@ -360,23 +334,11 @@ const insertQuotation = async (data) => {
             });
         }
 
-        // 2. Generate consecutive number if not specified or if already taken
+        // 2. Pure Backend Auto-Assignment: atomic O(1) sequence allocation inside trx
         const targetRevisionNo = data.revision_no !== undefined ? parseInt(data.revision_no, 10) : 0;
-        let quotationNo = data.quotation_no ? String(data.quotation_no).trim() : '';
-
-        if (!quotationNo) {
-            quotationNo = await calculateNextQuotationNumber(firmId, trx);
-        } else if (targetRevisionNo === 0) {
-            // Check if quotation_no already exists with revision_no: 0 for this firm
-            const alreadyExists = await trx('quotations')
-                .where({ firm_id: firmId, quotation_no: quotationNo, revision_no: 0 })
-                .first('id');
-
-            if (alreadyExists) {
-                // If it already exists, auto-advance to next available sequential number
-                quotationNo = await calculateNextQuotationNumber(firmId, trx);
-            }
-        }
+        const quotationNo = targetRevisionNo === 0
+            ? await issueNextDocumentNumber(firmId, 'quotation', trx)
+            : String(data.quotation_no || '').trim();
 
         const quotationDate = data.quotation_date || new Date().toISOString().split('T')[0];
         const validityDays = parseInt(data.validity_days || 30, 10);

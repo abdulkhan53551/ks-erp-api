@@ -12,8 +12,7 @@ const { amountToWords, formatAmount, toTitleCase } = require('../services/conver
 const { getBrowser } = require('./invoice.controller');
 const { verifyRecordOwnership } = require('../middlewares/authorize.middleware');
 const {
-    generateNextPaymentNumber,
-    generateNextReceiptNumber,
+    previewNextPaymentNumber,
     createReceiptTransaction,
     createVendorPaymentTransaction,
     applyCustomerAdvanceTransaction,
@@ -234,7 +233,7 @@ const cancelReceiptHandler = cancelPaymentHandler;
 const getNextPaymentNumberHandler = asyncHandler(async (req, res) => {
     const { firmId = 0 } = getContext();
     const type = req.query.type?.toUpperCase() === 'OUTWARD' ? 'OUTWARD' : 'INWARD';
-    const nextNo = await generateNextPaymentNumber(firmId, type);
+    const nextNo = await previewNextPaymentNumber(firmId, type);
 
     return res.status(200).json(
         new ApiResponse({
@@ -247,7 +246,7 @@ const getNextPaymentNumberHandler = asyncHandler(async (req, res) => {
 
 const getNextReceiptNumber = asyncHandler(async (req, res) => {
     const { firmId = 0 } = getContext();
-    const nextNo = await generateNextReceiptNumber(firmId);
+    const nextNo = await previewNextPaymentNumber(firmId, 'INWARD');
     return res.status(200).json(
         new ApiResponse({
             statusCode: 200,

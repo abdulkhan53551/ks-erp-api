@@ -6,6 +6,7 @@ const { ApiError } = require("../services/ApiError");
 const { updateInvoiceEwayBillMapping } = require("./ewayBill.model");
 const { updateInvoiceChallanMapping } = require("./invoiceChallan.model");
 const { updateInvoicePurchaseOrderMapping, syncPurchaseOrderBillingProgress } = require("./purchaseOrder.model");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 // Fetch all invoices
 const fetchAllInvoice = async (query) => {
@@ -657,37 +658,16 @@ const calculateNextInvoiceNumber = (invoiceNo) => {
     return `${prefix}${nextNumber}`;
 };
 
-// Fetch next expected consecutive invoice number
-const fetchNextExpectedInvoiceNumber = async (firmId, trx = db) => {
-    const lastInvoice = await trx('invoices')
-        .select('invoice_no')
-        .where({ firm_id: firmId })
-        .orderBy('id', 'desc')
-        .first();
-
-    if (lastInvoice?.invoice_no) {
-        return calculateNextInvoiceNumber(lastInvoice.invoice_no);
-    }
-
-    const firm = await trx('firms')
-        .select('invoice_prefix', 'invoice_start_number')
-        .where({ id: firmId, is_active: true })
-        .first();
-
-    const prefix = firm?.invoice_prefix || 'INV';
-    const startNum = firm?.invoice_start_number || '1';
-    return `${prefix}${startNum}`;
+// Preview next expected consecutive invoice number (read-only O(1))
+const fetchNextExpectedInvoiceNumber = async (firmId) => {
+    return previewNextDocumentNumber(firmId, 'invoice');
 };
 
 // Insert invoice master data
 const insertInvoiceMaster = async (trx, data) => {
-    // 1. Pessimistic Row Lock on Firm:
-    // Serializes concurrent invoice creations for the same firm.
-    // PostgreSQL queues them sequentially, guaranteeing 100% race-condition safety.
     const firm = await trx('firms')
         .where({ id: data.firm_id })
-        .forUpdate()
-        .first();
+        .first('id');
 
     if (!firm) {
         throw new ApiError({
@@ -696,9 +676,8 @@ const insertInvoiceMaster = async (trx, data) => {
         });
     }
 
-    // 2. Pure Backend Auto-Assignment:
-    // Generate the true, guaranteed next consecutive invoice number under the lock
-    const nextInvoiceNo = await fetchNextExpectedInvoiceNumber(data.firm_id, trx);
+    // Atomic O(1) sequence allocation inside enclosing transaction
+    const nextInvoiceNo = await issueNextDocumentNumber(data.firm_id, 'invoice', trx);
     data.invoice_no = nextInvoiceNo;
 
     try {

@@ -3,6 +3,7 @@ const { fetchPageData, buildPagination } = require("../../../utils/pagination");
 const { db } = require("../database");
 const { getContext } = require("../helpers/requestContext");
 const { ApiError } = require("../services/ApiError");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 let paymentStatusMap = null;
 const getPaymentStatusIds = async (trx = null) => {
@@ -17,33 +18,23 @@ const getPaymentStatusIds = async (trx = null) => {
 };
 
 /**
- * Generate sequential payment number for a firm (REC-0001 for INWARD, PAY-0001 for OUTWARD)
+ * Read-only preview of next payment / receipt number (O(1))
  */
-const generateNextPaymentNumber = async (firmId, paymentType = 'INWARD', trx = null) => {
-    const prefix = paymentType === 'OUTWARD' ? 'PAY' : 'REC';
-    const query = (trx || db)('payments')
-        .select('payment_no')
-        .where({ firm_id: firmId, payment_type: paymentType })
-        .where('payment_no', 'like', `${prefix}-%`)
-        .orderBy('id', 'desc')
-        .first();
-
-    const lastPayment = await query;
-    if (!lastPayment || !lastPayment.payment_no) {
-        return `${prefix}-0001`;
-    }
-
-    const regex = new RegExp(`${prefix}-(\\d+)`);
-    const match = lastPayment.payment_no.match(regex);
-    if (!match) {
-        return `${prefix}-0001`;
-    }
-
-    const nextNum = parseInt(match[1], 10) + 1;
-    return `${prefix}-${String(nextNum).padStart(4, '0')}`;
+const previewNextPaymentNumber = async (firmId, paymentType = 'INWARD') => {
+    const moduleKey = paymentType === 'OUTWARD' ? 'vendorPayment' : 'paymentReceipt';
+    return await previewNextDocumentNumber(firmId, moduleKey);
 };
 
-const generateNextReceiptNumber = async (firmId, trx = null) => {
+/**
+ * Atomically issue sequential payment number inside trx using document_sequences (O(1))
+ * (paymentReceipt for INWARD, vendorPayment for OUTWARD)
+ */
+const generateNextPaymentNumber = async (firmId, paymentType = 'INWARD', trx = db) => {
+    const moduleKey = paymentType === 'OUTWARD' ? 'vendorPayment' : 'paymentReceipt';
+    return await issueNextDocumentNumber(firmId, moduleKey, trx);
+};
+
+const generateNextReceiptNumber = async (firmId, trx = db) => {
     return await generateNextPaymentNumber(firmId, 'INWARD', trx);
 };
 
@@ -1650,6 +1641,7 @@ const updatePaymentMetadata = async (paymentId, payload = {}) => {
 
 module.exports = {
     getPaymentStatusIds,
+    previewNextPaymentNumber,
     generateNextPaymentNumber,
     generateNextReceiptNumber,
     createReceiptTransaction,
