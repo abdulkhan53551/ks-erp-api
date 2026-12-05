@@ -26,14 +26,9 @@ const createFirmValidationSchema = {
     cinNumber: Joi.string().pattern(/^([A-Z]{1}[0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6})$/).allow(null, ''),
     tanNumber: Joi.string().pattern(/^[A-Z]{4}[0-9]{5}[A-Z]{1}$/).allow(null, ''),
 
-    invoicePrefix: Joi.string().max(10).default('INV'),
-    invoiceStartNumber: Joi.string().pattern(/^\d+$/).min(1).max(6).required().default("1")
-      .messages({
-        "string.empty": "Invoice start number is required.",
-        "string.pattern.base": "Invoice start number must contain only digits.",
-        "string.min": "Invoice start number cannot be empty.",
-      }),
-    notesFooter: Joi.string().allow(null, ''),
+    invoicePrefix: Joi.string().max(10).empty([null, '']).default('INV'),
+    invoiceStartNumber: Joi.string().pattern(/^\d+$/).min(1).max(6).empty([null, '']).default('1'),
+    notesFooter: Joi.string().allow(null, '').default(null),
 
     // Address details
     email: Joi.string().email().allow(null, ''),
@@ -80,14 +75,9 @@ const updateFirmValidationSchema = {
     cinNumber: Joi.string().pattern(/^([A-Z]{1}[0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6})$/).allow(null, ''),
     tanNumber: Joi.string().pattern(/^[A-Z]{4}[0-9]{5}[A-Z]{1}$/).allow(null, ''),
 
-    invoicePrefix: Joi.string().max(10),
-    invoiceStartNumber: Joi.string().pattern(/^\d+$/).min(1).max(6).required().default("1")
-      .messages({
-        "string.empty": "Invoice start number is required.",
-        "string.pattern.base": "Invoice start number must contain only digits.",
-        "string.min": "Invoice start number cannot be empty.",
-      }),
-    notesFooter: Joi.string().allow(null, ''),
+    invoicePrefix: Joi.string().max(10).allow(null, '').optional(),
+    invoiceStartNumber: Joi.string().pattern(/^\d+$/).min(1).max(6).allow(null, '').optional(),
+    notesFooter: Joi.string().allow(null, '').optional(),
 
     // Address details
     addressId: Joi.number().integer().required(),

@@ -86,6 +86,7 @@ const generateDeliveryChallanPdf = async (challanId) => {
                 'F.firm_name',
                 'F.firm_type',
                 'F.gstin',
+                'F.settings',
                 'UC.email',
                 'UC.phone_number',
                 'UC.address_line1'
@@ -98,6 +99,10 @@ const generateDeliveryChallanPdf = async (challanId) => {
             .first();
 
         if (dbFirm) {
+            const defaultChallanTerms = dbFirm.settings?.defaults?.challan?.termsAndConditions;
+            if (!challanViewModel.notes && defaultChallanTerms) {
+                challanViewModel.notes = defaultChallanTerms;
+            }
             firmViewModel = {
                 name: dbFirm.firm_name || firmViewModel.name,
                 subtitle: dbFirm.firm_type || firmViewModel.subtitle,

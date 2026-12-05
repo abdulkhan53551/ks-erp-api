@@ -61,7 +61,7 @@ const DEFAULT_SETTINGS = {
             termsAndConditions: `1. All payments strictly as per agreed terms. Delayed payments attract interest @ 18% p.a.\n2. Goods once sold will not be taken back or exchanged.\n3. All disputes are subject to local jurisdiction only.`
         },
         challan: {
-            termsAndConditions: 'Goods received in good condition. Subject to local jurisdiction.'
+            termsAndConditions: 'Materials dispatched in good condition. Receiver to inspect and sign proof of delivery.'
         },
         print: {
             showBankOnQuotation: false,
