@@ -52,22 +52,7 @@ const createVendorBill = async (billData) => {
         throw new ApiError({ statusCode: 404, message: 'Vendor party not found or inactive.' });
     }
 
-    // Check duplicate bill number for same vendor in this firm
-    const existingBill = await db('vendor_bills')
-        .where({
-            firm_id: effectiveFirmId,
-            party_id: partyId,
-            bill_no: billNo.trim(),
-            is_active: true
-        })
-        .first();
-
-    if (existingBill) {
-        throw new ApiError({
-            statusCode: 409,
-            message: `A bill with number "${billNo}" already exists for this vendor.`
-        });
-    }
+    const cleanBillNo = String(billNo || '').trim();
 
     // Calculate total if not explicitly provided or to verify
     const taxableDec = new Decimal(taxableAmount || 0);
@@ -116,28 +101,39 @@ const createVendorBill = async (billData) => {
         if (ho) resolvedFirmBranchId = ho.id;
     }
 
-    const [vendorBill] = await db('vendor_bills').insert({
-        firm_id: effectiveFirmId,
-        firm_branch_id: resolvedFirmBranchId,
-        party_id: partyId,
-        branch_id: branchId || null,
-        bill_no: billNo.trim(),
-        bill_date: billDate,
-        due_days: dueDays ? Number(dueDays) : null,
-        due_date: finalDueDate,
-        taxable_amount: taxableDec.toNumber(),
-        cgst: cgstDec.toNumber(),
-        sgst: sgstDec.toNumber(),
-        igst: igstDec.toNumber(),
-        other_charges: otherDec.toNumber(),
-        round_off: roundOffDec.toNumber(),
-        total: finalTotal,
-        paid_amount: 0.00,
-        balance_amount: finalTotal,
-        payment_status_id: pendingStatusId,
-        status: 'ACTIVE',
-        notes: notes?.trim() || null
-    }).returning('*');
+    let vendorBill;
+    try {
+        [vendorBill] = await db('vendor_bills').insert({
+            firm_id: effectiveFirmId,
+            firm_branch_id: resolvedFirmBranchId,
+            party_id: partyId,
+            branch_id: branchId || null,
+            bill_no: cleanBillNo,
+            bill_date: billDate,
+            due_days: dueDays ? Number(dueDays) : null,
+            due_date: finalDueDate,
+            taxable_amount: taxableDec.toNumber(),
+            cgst: cgstDec.toNumber(),
+            sgst: sgstDec.toNumber(),
+            igst: igstDec.toNumber(),
+            other_charges: otherDec.toNumber(),
+            round_off: roundOffDec.toNumber(),
+            total: finalTotal,
+            paid_amount: 0.00,
+            balance_amount: finalTotal,
+            payment_status_id: pendingStatusId,
+            status: 'ACTIVE',
+            notes: notes?.trim() || null
+        }).returning('*');
+    } catch (err) {
+        if (err.constraint === 'unq_vendor_bills_firm_party_bill_no' || err.code === '23505') {
+            throw new ApiError({
+                statusCode: 409,
+                message: `A bill with number "${cleanBillNo}" already exists for this vendor.`
+            });
+        }
+        throw err;
+    }
 
     return vendorBill;
 };
@@ -558,26 +554,6 @@ const updateVendorBill = async (id, updateData) => {
         });
     }
 
-    // Check duplicate bill_no if billNo changed
-    if (billNo && billNo.trim() !== existingBill.bill_no) {
-        const duplicate = await db('vendor_bills')
-            .where({
-                firm_id: firmId,
-                party_id: existingBill.party_id,
-                bill_no: billNo.trim(),
-                is_active: true
-            })
-            .whereNot({ id })
-            .first();
-
-        if (duplicate) {
-            throw new ApiError({
-                statusCode: 409,
-                message: `Another bill with number "${billNo}" already exists for this vendor.`
-            });
-        }
-    }
-
     const updateFields = {};
     if (branchId !== undefined) updateFields.branch_id = branchId || null;
     if (firmBranchId !== undefined) updateFields.firm_branch_id = firmBranchId ? Number(firmBranchId) : null;
@@ -616,7 +592,17 @@ const updateVendorBill = async (id, updateData) => {
 
     const updateQuery = db('vendor_bills').where({ id });
     if (firmId) updateQuery.andWhere({ firm_id: firmId });
-    await updateQuery.update(updateFields);
+    try {
+        await updateQuery.update(updateFields);
+    } catch (err) {
+        if (err.constraint === 'unq_vendor_bills_firm_party_bill_no' || err.code === '23505') {
+            throw new ApiError({
+                statusCode: 409,
+                message: `A bill with number "${billNo?.trim() || existingBill.bill_no}" already exists for this vendor.`
+            });
+        }
+        throw err;
+    }
 
     return await fetchVendorBillById(id);
 };

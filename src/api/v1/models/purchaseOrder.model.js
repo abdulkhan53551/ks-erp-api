@@ -433,29 +433,16 @@ const fetchPurchaseOrderByInvoiceId = async (invoiceId, includeUnmappedPurchaseO
     }
 };
 
+const isPoUniqueConstraintError = (err) =>
+    err?.constraint === 'purchase_orders_firm_party_po_no_unique' ||
+    err?.constraint === 'purchase_orders_firm_id_po_no_unique';
+
 // Insert a new purchase order
 const insertPurchaseOrder = async (headerData, items = []) => {
-    // 1. Check if po_no already exists in active or trashed state
-    const existingPO = await db('purchase_orders')
-        .select('id', 'is_active', 'po_no')
-        .where({ firm_id: headerData.firm_id, po_no: headerData.po_no })
-        .first();
+    const cleanPoNo = String(headerData.po_no || '').trim();
+    headerData.po_no = cleanPoNo;
 
-    if (existingPO) {
-        if (existingPO.is_active) {
-            throw new ApiError({
-                statusCode: 409,
-                message: `Purchase Order '${headerData.po_no}' already exists.`
-            });
-        } else {
-            throw new ApiError({
-                statusCode: 409,
-                message: `Purchase Order '${headerData.po_no}' is currently in the Trash. Please restore it from the Recycle Bin or use a different PO number.`
-            });
-        }
-    }
-
-    // 2. Aggregate financial totals from items
+    // Aggregate financial totals from items
     let totalQty = headerData.total_quantity || 0;
     let taxableAmount = headerData.taxable_amount || 0;
     let taxAmount = headerData.tax_amount || 0;
@@ -477,8 +464,8 @@ const insertPurchaseOrder = async (headerData, items = []) => {
     headerData.tax_amount = taxAmount;
     headerData.total_amount = totalAmount;
 
-    return await db.transaction(async (trx) => {
-        try {
+    try {
+        return await db.transaction(async (trx) => {
             const [result] = await trx('purchase_orders').insert(headerData).returning('id');
             const poId = result?.id || null;
 
@@ -509,28 +496,32 @@ const insertPurchaseOrder = async (headerData, items = []) => {
             }
 
             return poId;
-        } catch (err) {
-            if (err.constraint === 'purchase_orders_firm_id_po_no_unique') {
-                throw new ApiError({
-                    statusCode: 409,
-                    message: 'Duplicate purchase order number found in this firm.',
-                });
-            }
-            if (err instanceof ApiError) {
-                throw err;
-            }
+        });
+    } catch (err) {
+        if (isPoUniqueConstraintError(err)) {
             throw new ApiError({
-                statusCode: 500,
-                message: `Something went wrong while inserting purchase order data: ${err.message || ''}`,
+                statusCode: 409,
+                message: `Purchase Order '${cleanPoNo}' already exists for this customer.`,
             });
         }
-    });
+        if (err instanceof ApiError) {
+            throw err;
+        }
+        throw new ApiError({
+            statusCode: 500,
+            message: `Something went wrong while inserting purchase order data: ${err.message || ''}`,
+        });
+    }
 };
 
 // Update purchase order by ID
 const updatePurchaseOrderById = async (id, headerData, items) => {
-    return await db.transaction(async (trx) => {
-        try {
+    try {
+        return await db.transaction(async (trx) => {
+            if (headerData.po_no !== undefined) {
+                headerData.po_no = String(headerData.po_no || '').trim();
+            }
+
             if (Array.isArray(items)) {
                 const totalQty = items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
                 const taxableAmount = items.reduce((sum, it) => sum + (Number(it.taxableAmount || ((Number(it.qty) || 1) * (Number(it.rate) || 0))) || 0), 0);
@@ -582,22 +573,24 @@ const updatePurchaseOrderById = async (id, headerData, items) => {
             await syncPurchaseOrderBillingProgress(trx, id);
 
             return affectedRows || 1;
-        } catch (err) {
-            if (err.constraint === 'purchase_orders_firm_id_po_no_unique') {
-                throw new ApiError({
-                    statusCode: 409,
-                    message: 'Duplicate purchase order number found in this firm.',
-                });
-            }
-            if (err instanceof ApiError) {
-                throw err;
-            }
+        });
+    } catch (err) {
+        if (isPoUniqueConstraintError(err)) {
             throw new ApiError({
-                statusCode: 500,
-                message: `Something went wrong while updating purchase order data: ${err.message || ''}`,
+                statusCode: 409,
+                message: headerData.po_no
+                    ? `Purchase Order '${headerData.po_no}' already exists for this customer.`
+                    : 'Duplicate purchase order number found for this customer.',
             });
         }
-    });
+        if (err instanceof ApiError) {
+            throw err;
+        }
+        throw new ApiError({
+            statusCode: 500,
+            message: `Something went wrong while updating purchase order data: ${err.message || ''}`,
+        });
+    }
 };
 
 // Delete purchase order by ID
