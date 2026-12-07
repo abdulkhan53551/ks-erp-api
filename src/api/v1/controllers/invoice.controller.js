@@ -748,9 +748,10 @@ const getInvoicePdf = asyncHandler(async (req, res) => {
     const fileName = `Invoice_${invoiceData.invoice_no}`.replace(/[<>:"/\\|?*]/g, '_') + '.pdf';
 
     // Set the headers for the response as a PDF file
-    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
     res.send(pdfBuffer);
 });
 
