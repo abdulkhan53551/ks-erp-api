@@ -52,6 +52,7 @@ const fetchUserById = async (id) => {
                 'u.last_name',
                 'u.role_id',
                 'u.is_active',
+                'u.is_system_owner',
                 'u.approval_status',
                 'r.name as role_name',
                 'r.slug as role_slug'
@@ -401,6 +402,7 @@ const fetchAllUsers = async (query = {}) => {
                 'u.email',
                 'u.role_id',
                 'u.is_active',
+                'u.is_system_owner',
                 'u.approval_status',
                 'u.created_at',
                 'u.updated_at',
@@ -906,6 +908,14 @@ const canManageTargetUser = async (targetUserId, caller, { allowSelf = false } =
         return { allowed: false, statusCode: 404, message: 'User not found.' };
     }
 
+    if (targetUser.is_system_owner && (!callerId || parsedTargetId !== callerId)) {
+        return {
+            allowed: false,
+            statusCode: 403,
+            message: 'Access denied: The primary System Owner account is protected and cannot be modified by another user.'
+        };
+    }
+
     const superAdminRoleId = await getSuperAdminRoleId();
     const targetIsSuperAdmin = userIsSuperAdmin(targetUser, superAdminRoleId);
 
@@ -971,9 +981,50 @@ const userIsSuperAdmin = (user, superAdminRoleId) => {
 };
 
 /**
+ * Ensures at least one active, approved, non-deleted Super Administrator remains in the system
+ * before removing, deactivating, rejecting, or demoting target Super Admin account(s).
+ */
+const ensureAnotherActiveSuperAdminRemains = async (excludeUserIds = []) => {
+    const superAdminRoleId = await getSuperAdminRoleId();
+    if (!superAdminRoleId) return;
+
+    const ids = (Array.isArray(excludeUserIds) ? excludeUserIds : [excludeUserIds])
+        .map(id => parseInt(id, 10))
+        .filter(id => !isNaN(id) && id > 0);
+
+    if (ids.length === 0) return;
+
+    const affectedActiveSuperAdmin = await db('users')
+        .whereIn('id', ids)
+        .where('role_id', superAdminRoleId)
+        .where('is_active', true)
+        .where('approval_status', 'APPROVED')
+        .whereNull('deleted_at')
+        .first('id');
+
+    if (!affectedActiveSuperAdmin) return;
+
+    const remaining = await db('users')
+        .where('role_id', superAdminRoleId)
+        .where('is_active', true)
+        .where('approval_status', 'APPROVED')
+        .whereNull('deleted_at')
+        .whereNotIn('id', ids)
+        .count('id as count')
+        .first();
+
+    if (parseInt(remaining?.count || 0, 10) < 1) {
+        throw new ApiError({
+            statusCode: 400,
+            message: 'Security Policy: At least one active Super Administrator must remain in the system.'
+        });
+    }
+};
+
+/**
  * Validates bulk operations (bulk delete, bulk restore) for caller authority.
  */
-const validateBulkUserOperation = async (targetUserIds = [], caller, { permanent = false } = {}) => {
+const validateBulkUserOperation = async (targetUserIds = [], caller, { permanent = false, removesAccess = false } = {}) => {
     const isCallerSuperAdmin = Boolean(caller?.isSuperAdmin);
     const callerId = caller?.id ? parseInt(caller.id, 10) : null;
 
@@ -991,6 +1042,22 @@ const validateBulkUserOperation = async (targetUserIds = [], caller, { permanent
             statusCode: 403,
             message: 'Access denied: Permanent deletion requires Super Administrator privileges.'
         };
+    }
+
+    const protectedOwners = await db('users')
+        .whereIn('id', targetUserIds)
+        .where('is_system_owner', true)
+        .select('id');
+    if (protectedOwners.length > 0) {
+        return {
+            allowed: false,
+            statusCode: 403,
+            message: 'Access denied: The primary System Owner account is protected and cannot be included in bulk administrative actions.'
+        };
+    }
+
+    if (removesAccess) {
+        await ensureAnotherActiveSuperAdminRemains(targetUserIds);
     }
 
     if (isCallerSuperAdmin) {
@@ -1078,6 +1145,7 @@ module.exports = {
     completePasswordReset,
     getAllRoles,
     getSuperAdminRoleId,
+    ensureAnotherActiveSuperAdminRemains,
     fetchAllUsers,
     fetchUsersMeta,
     fetchUserCountsByFirm,

@@ -42,6 +42,9 @@ async function rotateRefreshToken(oldToken, ip, userAgent, deviceId = null, pref
                 'u.user_name',
                 'u.email',
                 'u.role_id',
+                'u.is_active',
+                'u.approval_status',
+                'u.deleted_at',
                 'r.slug as role_slug',
                 'r.name as role_name'
             )
@@ -52,6 +55,11 @@ async function rotateRefreshToken(oldToken, ip, userAgent, deviceId = null, pref
         // Check if the token exists or is expired
         if (!existing || new Date(existing.expires_at) < new Date()) {
             throw new ApiError({ statusCode: 401, message: 'Invalid or expired refresh token' });
+        }
+
+        // Block refresh token rotation if account was deactivated, rejected, or deleted
+        if (!existing.is_active || existing.deleted_at || existing.approval_status !== 'APPROVED') {
+            throw new ApiError({ statusCode: 401, message: 'Account is inactive, suspended, or deleted.' });
         }
 
         const role = existing.role_slug || 'admin';
