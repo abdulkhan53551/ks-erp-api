@@ -1,6 +1,7 @@
 const { getContext } = require("../helpers/requestContext");
 const { db } = require("../database");
 const { 
+    fetchNextExpectedChallanNumber,
     insertInvoiceChallan, 
     deleteInvoiceChallanById, 
     bulkDeleteInvoiceChallans: bulkDeleteInvoiceChallansModel, 
@@ -282,7 +283,30 @@ const getDeliveryChallanPdf = asyncHandler(async (req, res) => {
     return res.end(pdfBuffer);
 });
 
+// Fetch next expected challan number based on firm settings
+const getNextChallanNumber = asyncHandler(async (req, res) => {
+    const { firmId } = getContext();
+
+    if (!firmId || firmId <= 0) {
+        throw new ApiError({
+            statusCode: 400,
+            message: 'Active firm context is required to determine the next challan number.'
+        });
+    }
+
+    const nextChallanNumber = await fetchNextExpectedChallanNumber(firmId);
+
+    return res.status(200).json(
+        new ApiResponse({
+            statusCode: 200,
+            data: { challanNo: nextChallanNumber, nextChallanNumber },
+            message: 'Next challan number fetched successfully.'
+        })
+    );
+});
+
 module.exports = {
+    getNextChallanNumber,
     getAllInvoiceChallans,
     getInvoiceChallanMeta,
     getInvoiceChallanById,

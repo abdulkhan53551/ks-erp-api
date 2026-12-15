@@ -2,8 +2,9 @@ const { Router } = require('express');
 const validate = require('../middlewares/validate');
 const { checkPermission, requireFirmContext } = require('../middlewares/authorize.middleware');
 const { 
+    getNextChallanNumber,
     getInvoiceChallansByInvoiceId, 
-    getInvoiceChallanById, 
+    getInvoiceChallanById,  
     getDeliveryChallanPdf,
     createInvoiceChallan, 
     updateInvoiceChallan, 
@@ -31,6 +32,7 @@ const router = Router();
 router.use(requireFirmContext);
 
 // Invoice Challan routes guarded by Casbin in-memory RBAC
+router.get('/next-number', checkPermission('challans', 'read'), getNextChallanNumber);
 router.get('/pagination', checkPermission('challans', 'read'), getInvoiceChallanMeta);
 router.get('/', checkPermission('challans', 'read'), getAllInvoiceChallans);
 router.post('/bulk-delete', checkPermission('challans', 'delete'), validate(bulkDeleteInvoiceChallansValidationSchema), bulkDeleteInvoiceChallans);

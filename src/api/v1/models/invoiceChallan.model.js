@@ -4,6 +4,7 @@ const { printQuery } = require("../helpers/debugSql");
 const { getContext } = require("../helpers/requestContext");
 const { ApiError } = require("../services/ApiError");
 const { ApiResponse } = require("../services/ApiResponse");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 // Fetch all invoice challans
 const fetchAllInvoiceChallans = async (query) => {
@@ -300,25 +301,9 @@ const calculateNextChallanNumber = (challanNo) => {
     return `${prefix}${nextNumber}`;
 };
 
-// Fetch next expected consecutive challan number with collision check
-const fetchNextExpectedChallanNumber = async (firmId, trx = db) => {
-    // 1. Get the latest created challan for this firm (including active and inactive to prevent collisions)
-    const lastChallan = await trx('invoice_challans')
-        .select('challan_no')
-        .where({ firm_id: firmId })
-        .orderBy('id', 'desc')
-        .first();
-
-    if (lastChallan?.challan_no) {
-        let candidateNo = calculateNextChallanNumber(lastChallan.challan_no);
-        while (await trx('invoice_challans').where({ firm_id: firmId, challan_no: candidateNo }).first()) {
-            candidateNo = calculateNextChallanNumber(candidateNo);
-        }
-        return candidateNo;
-    }
-
-    // Default starting delivery challan number
-    return 'DC-0001';
+// Preview next expected consecutive challan number (read-only O(1))
+const fetchNextExpectedChallanNumber = async (firmId) => {
+    return previewNextDocumentNumber(firmId, 'challan');
 };
 
 // Insert a new invoice challan
@@ -332,13 +317,9 @@ const insertInvoiceChallan = async (headerData, items = []) => {
 
     return await db.transaction(async (trx) => {
         try {
-            // 1. Pessimistic Row Lock on Firm:
-            // Serializes concurrent challan creations for the same firm.
-            // PostgreSQL queues them sequentially, guaranteeing 100% race-condition safety.
             const firm = await trx('firms')
                 .where({ id: headerData.firm_id })
-                .forUpdate()
-                .first();
+                .first('id');
 
             if (!firm) {
                 throw new ApiError({
@@ -347,9 +328,8 @@ const insertInvoiceChallan = async (headerData, items = []) => {
                 });
             }
 
-            // 2. Pure Backend Auto-Assignment:
-            // Generate the true, guaranteed next consecutive challan number under the lock
-            const nextChallanNo = await fetchNextExpectedChallanNumber(headerData.firm_id, trx);
+            // Atomic O(1) sequence allocation inside enclosing transaction
+            const nextChallanNo = await issueNextDocumentNumber(headerData.firm_id, 'challan', trx);
             headerData.challan_no = nextChallanNo;
 
             const [result] = await trx('invoice_challans').insert(headerData).returning(['id', 'challan_no']);

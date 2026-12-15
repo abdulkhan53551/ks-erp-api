@@ -23,6 +23,7 @@ const attendanceRoutes = require('./attendance.routes');
 const leaveRoutes = require('./leave.routes');
 const payrollRoutes = require('./payroll.routes');
 const advanceRoutes = require('./advance.routes');
+const settingsRoutes = require('./settings.routes');
 const { verifyAccessToken } = require('../middlewares/auth.middleware');
 
 // 🔓 Public routes (no auth needed)
@@ -34,6 +35,7 @@ router.use(verifyAccessToken);
 router.use('/users', userRoutes);
 router.use('/products', productRoutes);
 router.use('/firm', firmRoutes);
+router.use('/settings', settingsRoutes);
 router.use('/masters', mastersRoutes);
 router.use('/invoice-challan', invoiceChallanRoutes);
 router.use('/purchase-order', purchaseOrderRoutes);

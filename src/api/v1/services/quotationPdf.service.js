@@ -5,6 +5,7 @@ const puppeteer = require('puppeteer');
 const { projectPaths } = require('../../../config/constants');
 const { formatAmount, amountToWords } = require('./conversion');
 const { getBrowser } = require('../controllers/invoice.controller');
+const { getFirmSettings } = require('../models/settings.model');
 const { ApiError } = require('./ApiError');
 
 // Default 5 configurable specification columns for Matrix Template
@@ -195,6 +196,10 @@ const generateQuotationPdf = async (quotationData) => {
     const firmGstin = quotationData.firm_branch_gstin || quotationData.firm_gstin || '';
     const firmPan = quotationData.firm_pan || (firmGstin && firmGstin.length >= 12 ? firmGstin.substring(2, 12) : '');
 
+    const firmSettings = quotationData.firm_id ? await getFirmSettings(quotationData.firm_id) : null;
+    const settingsTncFallback = parseTncLines(firmSettings?.defaults?.quotation?.termsAndConditions, DEFAULT_QUOTATION_TNC);
+    const settingsNotesFallback = parseTncLines(firmSettings?.defaults?.quotation?.specialNotes, DEFAULT_QUOTATION_SPECIAL_NOTES);
+
     const templateData = {
         firm: {
             name: quotationData.firm_name || '',
@@ -238,11 +243,11 @@ const generateQuotationPdf = async (quotationData) => {
         totalAmountInWords: amountToWords(Number(quotationData.total || 0)),
         termsList: parseTncLines(
             quotationData.terms_and_conditions !== undefined ? quotationData.terms_and_conditions : quotationData.termsAndConditions,
-            DEFAULT_QUOTATION_TNC
+            settingsTncFallback
         ),
         specialNotesList: parseTncLines(
             quotationData.special_notes !== undefined ? quotationData.special_notes : quotationData.specialNotes,
-            DEFAULT_QUOTATION_SPECIAL_NOTES
+            settingsNotesFallback
         )
     };
 
