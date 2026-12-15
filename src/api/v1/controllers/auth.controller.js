@@ -19,7 +19,9 @@ const {
     rejectPasswordReset,
     findUserByResetToken,
     completePasswordReset,
-    getAllRoles
+    getAllRoles,
+    canManageTargetUser,
+    ensureAnotherActiveSuperAdminRemains
 } = require('../models/user.model.js');
 const { createUser, deleteRefreshTokenByUserIDAndToken, deleteRefreshTokenByUserID, assignPermissionToRole, removeAssignedRolePermissionById, getResourcePermissionById, createAbacPolicy, deleteAbacPolicy, getAllAbacPolicy } = require('../models/auth.model.js');
 const { hashToken, generateToken, generateAccessToken } = require('../helpers/token.js');
@@ -1155,6 +1157,12 @@ const rejectRegistration = asyncHandler(async (req, res) => {
         throw new ApiError({ statusCode: 400, message: 'Security Policy: You cannot reject your own account.' });
     }
 
+    if (user.is_system_owner) {
+        throw new ApiError({ statusCode: 403, message: 'Access denied: The primary System Owner account is protected and cannot be rejected or revoked.' });
+    }
+
+    await ensureAnotherActiveSuperAdminRemains([user.id]);
+
     if (!isCallerSuperAdmin) {
         const callerHighestRoleId = await getUserHighestRoleId(req.user.id);
         const targetHighestRoleId = await getUserHighestRoleId(user.id);
@@ -1170,6 +1178,7 @@ const rejectRegistration = asyncHandler(async (req, res) => {
     }
 
     await rejectUserRegistration(id);
+    await deleteRefreshTokenByUserID(id);
     invalidateUserTenantCache(id);
 
     return res.status(200).json(new ApiResponse({
@@ -1200,10 +1209,11 @@ const getPendingPasswordResetsList = asyncHandler(async (req, res) => {
 const approvePasswordResetRequest = asyncHandler(async (req, res) => {
     const { id } = req.params;
 
-    const user = await findUserById(id);
-    if (!user) {
-        throw new ApiError({ statusCode: 404, message: 'User not found' });
+    const check = await canManageTargetUser(id, req.user);
+    if (!check.allowed) {
+        throw new ApiError({ statusCode: check.statusCode, message: check.message });
     }
+    const user = check.targetUser;
 
     const cryptoToken = generateToken(32);
     const tokenHash = hashToken(cryptoToken);
@@ -1236,9 +1246,9 @@ const approvePasswordResetRequest = asyncHandler(async (req, res) => {
 const rejectPasswordResetRequest = asyncHandler(async (req, res) => {
     const { id } = req.params;
 
-    const user = await findUserById(id);
-    if (!user) {
-        throw new ApiError({ statusCode: 404, message: 'User not found' });
+    const check = await canManageTargetUser(id, req.user);
+    if (!check.allowed) {
+        throw new ApiError({ statusCode: check.statusCode, message: check.message });
     }
 
     await rejectPasswordReset(id);

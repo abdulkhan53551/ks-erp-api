@@ -4,6 +4,7 @@ const { asyncHandler } = require("../services/asyncHandler");
 const { JWT } = require("../../../config/config");
 const { ApiResponse } = require("../services/ApiResponse");
 const { getEnforcer } = require("../services/casbin");
+const { getUserLiveRoleStatus } = require("../services/firmPermissionCache");
 
 
 const verifyJWT = asyncHandler(async (req, res, next) => {
@@ -37,7 +38,7 @@ const verifyJWT = asyncHandler(async (req, res, next) => {
 // module.exports = verifyJWT
 
 // Verify access token
-const verifyAccessToken = asyncHandler((req, res, next) => {
+const verifyAccessToken = asyncHandler(async (req, res, next) => {
     const authHeader = req.headers.authorization;
     let token = null;
 
@@ -56,8 +57,21 @@ const verifyAccessToken = asyncHandler((req, res, next) => {
     try {
         const decoded = jwt.verify(token, JWT.ACCESS_TOKEN_SECRET);
 
-        const isSuperAdmin = Boolean(req.user?.isSuperAdmin) ||
-            (decoded?.role || '').toLowerCase() === 'super-admin';
+        if (req.userInactive) {
+            throw new ApiError({ statusCode: 401, message: 'Account is inactive, suspended, or deleted.' });
+        }
+
+        let liveStatus = null;
+        if (!req.user && decoded?.id) {
+            liveStatus = await getUserLiveRoleStatus(decoded.id);
+            if (!liveStatus?.isActive) {
+                throw new ApiError({ statusCode: 401, message: 'Account is inactive, suspended, or deleted.' });
+            }
+        }
+
+        const isSuperAdmin = req.user
+            ? Boolean(req.user.isSuperAdmin)
+            : Boolean(liveStatus?.isSuperAdmin);
 
         if (req.tenantAccessDenied && !isSuperAdmin) {
             throw new ApiError({ statusCode: 403, message: 'Access denied: You do not have access to this firm or branch.' });

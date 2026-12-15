@@ -21,6 +21,7 @@ module.exports = async (req, res, next) => {
     let effectiveRole = null;
     let effectiveRoleId = null;
     let isSuperAdmin = false;
+    let userInactive = false;
     let tenantAccessDenied = false;
     let dataScope = 'OWN';
     let parentRoleId = null;
@@ -38,7 +39,21 @@ module.exports = async (req, res, next) => {
             firmId = decoded?.firmId ? parseInt(decoded.firmId, 10) : null;
             branchId = decoded?.branchId ? parseInt(decoded.branchId, 10) : null;
 
-            isSuperAdmin = Boolean(decoded?.isSuperAdmin) || (role || '').toLowerCase() === 'super-admin';
+            const tokenIsSuperAdmin = Boolean(decoded?.isSuperAdmin) || (role || '').toLowerCase() === 'super-admin';
+
+            if (userId) {
+                // Reconcile against cached live DB account/role status so deactivated, deleted, rejected, or demoted users lose access immediately
+                const liveStatus = await firmPermissionCache.getUserLiveRoleStatus(userId);
+                if (!liveStatus?.isActive) {
+                    isSuperAdmin = false;
+                    userInactive = true;
+                    tenantAccessDenied = true;
+                } else {
+                    isSuperAdmin = tokenIsSuperAdmin && Boolean(liveStatus.isSuperAdmin);
+                }
+            } else {
+                isSuperAdmin = false;
+            }
 
             if (isSuperAdmin) {
                 effectiveRole = 'super-admin';
@@ -47,7 +62,7 @@ module.exports = async (req, res, next) => {
                 parentRoleId = null;
                 isIndependent = false;
                 tenantAccessDenied = false;
-            } else if (userId) {
+            } else if (userId && !userInactive && !tenantAccessDenied) {
                 // Standard User:
                 // Validate tenant access via in-memory LRU cache (< 0.005 ms)
                 const { allowedFirmIds, assignments, defaultFirmId } = await firmPermissionCache.getUserAllowedFirms(userId);
@@ -72,7 +87,7 @@ module.exports = async (req, res, next) => {
                     let match = null;
                     if (branchId) {
                         match = firmAssignments.find(a => a.firm_branch_id === branchId) ||
-                                firmAssignments.find(a => a.firm_branch_id === null);
+                            firmAssignments.find(a => a.firm_branch_id === null);
                     } else {
                         match = firmAssignments.find(a => a.firm_branch_id === null) || firmAssignments[0];
                     }
@@ -89,8 +104,9 @@ module.exports = async (req, res, next) => {
                 }
             }
 
+            req.userInactive = userInactive;
             req.tenantAccessDenied = tenantAccessDenied;
-            if (userId) {
+            if (userId && !userInactive) {
                 req.user = {
                     id: userId,
                     email: decoded?.email,
@@ -113,7 +129,7 @@ module.exports = async (req, res, next) => {
     }
 
     const contextData = {
-        userId,
+        userId: userInactive ? 0 : userId,
         firmId,
         branchId,
         role: effectiveRole || role,
