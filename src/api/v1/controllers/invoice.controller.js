@@ -476,7 +476,7 @@ const compareWithFrontendValues = (frontendTotals, backendTotals) => {
 
 // Invoice calculation function
 const calculateInvoiceTotals = (items, invoice) => {
-    const { hasGst } = invoice
+    const isInterState = Number(invoice.igst || 0) > 0 && Number(invoice.cgst || 0) === 0 && Number(invoice.sgst || 0) === 0;
     let subTotal = new Decimal(0);
     let taxableTotal = new Decimal(0);
     let gstTotal = new Decimal(0);
@@ -496,10 +496,15 @@ const calculateInvoiceTotals = (items, invoice) => {
         taxableTotal = taxableTotal.plus(taxable).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
         if (item.gstRate) {
-            const halfRate = item.gstRate.div(2);
-            const cgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-            const sgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-            gstTotal = gstTotal.plus(cgst).plus(sgst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            if (isInterState) {
+                const igst = taxable.times(item.gstRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                gstTotal = gstTotal.plus(igst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            } else {
+                const halfRate = item.gstRate.div(2);
+                const cgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                const sgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                gstTotal = gstTotal.plus(cgst).plus(sgst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            }
         }
     });
 
