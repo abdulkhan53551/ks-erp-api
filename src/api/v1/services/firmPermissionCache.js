@@ -21,6 +21,12 @@ const userAllowedFirmsCache = new LRUCache({
     ttl: 30 * 60 * 1000 // 30 minutes
 });
 
+// Store live user active/super-admin status in RAM so demotions/deactivations take effect immediately
+const userLiveStatusCache = new LRUCache({
+    max: 500,
+    ttl: 30 * 60 * 1000 // 30 minutes
+});
+
 // In-memory transitive role hierarchy graph
 let cachedHierarchyGraph = null;
 let lastHierarchyLoadTime = 0;
@@ -434,14 +440,59 @@ async function getUserAllowedFirms(userId) {
 }
 
 /**
+ * Loads and caches a user's live DB role and active status in RAM so JWT super-admin
+ * claims are invalidated immediately on demotion or deactivation.
+ *
+ * @param {number|string} userId
+ * @returns {Promise<{ isActive: boolean, isSuperAdmin: boolean, roleId: number|null, roleSlug: string|null }>}
+ */
+async function getUserLiveRoleStatus(userId) {
+    const uId = parseInt(userId, 10);
+    if (isNaN(uId) || uId <= 0) {
+        return { isActive: false, isSuperAdmin: false, roleId: null, roleSlug: null };
+    }
+
+    const cached = userLiveStatusCache.get(uId);
+    if (cached !== null) {
+        return cached;
+    }
+
+    try {
+        const row = await db('users as u')
+            .leftJoin('roles as r', 'u.role_id', 'r.id')
+            .where('u.id', uId)
+            .whereNull('u.deleted_at')
+            .select('u.is_active', 'u.approval_status', 'u.role_id', 'r.slug as role_slug')
+            .first();
+
+        const isActive = Boolean(row?.is_active) && row?.approval_status === 'APPROVED';
+        const result = {
+            isActive,
+            isSuperAdmin: isActive && (row?.role_slug || '').toLowerCase() === 'super-admin',
+            roleId: row?.role_id || null,
+            roleSlug: row?.role_slug || null
+        };
+
+        userLiveStatusCache.set(uId, result);
+        return result;
+    } catch (error) {
+        console.error(`[firmPermissionCache] Error loading live role status for user ${userId}:`, error);
+        return { isActive: false, isSuperAdmin: false, roleId: null, roleSlug: null };
+    }
+}
+
+/**
  * Invalidates the tenant cache for a user when firm/branch assignments change.
  * @param {number|string|null} [userId]
  */
 function invalidateUserTenantCache(userId = null) {
     if (userId) {
-        userAllowedFirmsCache.delete(parseInt(userId, 10));
+        const parsedId = parseInt(userId, 10);
+        userAllowedFirmsCache.delete(parsedId);
+        userLiveStatusCache.delete(parsedId);
     } else {
         userAllowedFirmsCache.clear();
+        userLiveStatusCache.clear();
     }
 }
 
@@ -451,6 +502,7 @@ function invalidateUserTenantCache(userId = null) {
 function clearAllPermissionCache() {
     rolePermissionCache.clear();
     userAllowedFirmsCache.clear();
+    userLiveStatusCache.clear();
     cachedHierarchyGraph = null;
     lastHierarchyLoadTime = 0;
 }
@@ -479,6 +531,7 @@ module.exports = {
     getDescendantRoleIds,
     getRoleMetadata,
     getUserAllowedFirms,
+    getUserLiveRoleStatus,
     invalidateUserTenantCache,
     invalidateFirmPermissionCache,
     clearAllPermissionCache,

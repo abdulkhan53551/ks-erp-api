@@ -2,38 +2,16 @@ const { fetchPageData, buildPagination } = require("../../../utils/pagination");
 const { db } = require("../database");
 const { getContext } = require("../helpers/requestContext");
 const { ApiError } = require("../services/ApiError");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
-// Helper to calculate next consecutive proforma invoice number: PI-YYYY-XXXX
+// Helper to atomically issue next consecutive proforma invoice number inside trx (O(1))
 const calculateNextProformaInvoiceNumber = async (firmId, trx = db) => {
-    const currentYear = new Date().getFullYear();
-    const prefix = `PI-${currentYear}-`;
-
-    const result = await trx('proforma_invoices')
-        .where('firm_id', firmId)
-        .where('proforma_no', 'LIKE', `${prefix}%`)
-        .select(
-            trx.raw("MAX(CAST(SUBSTRING(proforma_no FROM '([0-9]+)$') AS INTEGER)) as max_seq")
-        )
-        .first();
-
-    const maxSeq = result?.max_seq ? parseInt(result.max_seq, 10) : 0;
-    let candidateSeq = maxSeq + 1;
-
-    while (true) {
-        const candidateNo = `${prefix}${String(candidateSeq).padStart(4, '0')}`;
-        const existing = await trx('proforma_invoices')
-            .where({ firm_id: firmId, proforma_no: candidateNo })
-            .first('id');
-        if (!existing) {
-            return candidateNo;
-        }
-        candidateSeq++;
-    }
+    return issueNextDocumentNumber(firmId, 'proforma', trx);
 };
 
-// Public helper for next proforma number preview
-const fetchNextExpectedProformaNumber = async (firmId, trx = db) => {
-    return calculateNextProformaInvoiceNumber(firmId, trx);
+// Read-only preview helper for next proforma number (O(1))
+const fetchNextExpectedProformaNumber = async (firmId) => {
+    return previewNextDocumentNumber(firmId, 'proforma');
 };
 
 // Fetch all proforma invoices with filtering and pagination
@@ -324,11 +302,8 @@ const saveProformaInvoice = async (data = {}) => {
         const firmId = data.firm_id || data.firmId || contextFirmId;
         const branchId = data.firm_branch_id || data.firmBranchId || activeBranch?.id || null;
 
-        // Auto-assign consecutive proforma number if not explicitly supplied
-        let proformaNo = data.proforma_no || data.proformaNo;
-        if (!proformaNo) {
-            proformaNo = await calculateNextProformaInvoiceNumber(firmId, trx);
-        }
+        // Pure Backend Auto-Assignment: atomic O(1) sequence allocation inside trx
+        const proformaNo = await issueNextDocumentNumber(firmId, 'proforma', trx);
 
         // Calculate due_date from proforma_date + due_days
         const pDate = new Date(data.proforma_date || data.proformaDate || new Date());

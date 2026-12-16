@@ -1,5 +1,4 @@
 const { projectPaths, errorCodes } = require("../../../config/constants");
-const { sampleInvoiceData } = require("./sampleInvoiceData");
 const path = require('path')
 const ejs = require('ejs')
 const puppeteer = require('puppeteer');
@@ -16,6 +15,7 @@ const { formatAmount, amountToWords, toTitleCase } = require("../services/conver
 const { getContext } = require("../helpers/requestContext");
 const { verifyRecordOwnership } = require("../middlewares/authorize.middleware");
 const { getPaymentStatusIds } = require("../models/payment.model");
+const { getFirmSettings } = require("../models/settings.model");
 const { db } = require("../database");
 const TOLERANCE = 0.01; // ₹0.01 = 1 paise
 
@@ -476,7 +476,7 @@ const compareWithFrontendValues = (frontendTotals, backendTotals) => {
 
 // Invoice calculation function
 const calculateInvoiceTotals = (items, invoice) => {
-    const { hasGst } = invoice
+    const isInterState = Number(invoice.igst || 0) > 0 && Number(invoice.cgst || 0) === 0 && Number(invoice.sgst || 0) === 0;
     let subTotal = new Decimal(0);
     let taxableTotal = new Decimal(0);
     let gstTotal = new Decimal(0);
@@ -496,10 +496,15 @@ const calculateInvoiceTotals = (items, invoice) => {
         taxableTotal = taxableTotal.plus(taxable).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
         if (item.gstRate) {
-            const halfRate = item.gstRate.div(2);
-            const cgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-            const sgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-            gstTotal = gstTotal.plus(cgst).plus(sgst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            if (isInterState) {
+                const igst = taxable.times(item.gstRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                gstTotal = gstTotal.plus(igst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            } else {
+                const halfRate = item.gstRate.div(2);
+                const cgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                const sgst = taxable.times(halfRate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                gstTotal = gstTotal.plus(cgst).plus(sgst).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+            }
         }
     });
 
@@ -748,9 +753,10 @@ const getInvoicePdf = asyncHandler(async (req, res) => {
     const fileName = `Invoice_${invoiceData.invoice_no}`.replace(/[<>:"/\\|?*]/g, '_') + '.pdf';
 
     // Set the headers for the response as a PDF file
-    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, Content-Length");
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
     res.send(pdfBuffer);
 });
 
@@ -852,6 +858,25 @@ const prepareInvoicePdfJsonData = async (invoice) => {
         modeOfPayment = 'Due on Receipt';
     }
 
+    const defaultInvoiceTerms = [
+        '1. Goods once sold will not be taken back or exchanged, except for manufacturing defects under applicable warranty.',
+        '2. We are the manufacturer of the goods supplied. Warranty, if any, will be as per our company’s standard terms and applicable law.',
+        '3. The buyer is responsible for verifying the quantity and quality of goods at the time of delivery.',
+        '4. Subject to local jurisdiction.'
+    ];
+
+    let resolvedTerms = defaultInvoiceTerms;
+    if (invoice.firm_id) {
+        const firmSettings = await getFirmSettings(invoice.firm_id);
+        const rawInvoiceTerms = firmSettings?.defaults?.invoice?.termsAndConditions;
+        if (rawInvoiceTerms && typeof rawInvoiceTerms === 'string' && rawInvoiceTerms.trim().length > 0) {
+            const parsedLines = rawInvoiceTerms.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+            if (parsedLines.length > 0) {
+                resolvedTerms = parsedLines;
+            }
+        }
+    }
+
     const invoiceData = {
         id: invoice.id,
         status: invoice.status || 'Final',
@@ -928,12 +953,7 @@ const prepareInvoicePdfJsonData = async (invoice) => {
             ifscCode: invoice.ifsc_code,
             branch: invoice.branch_name
         },
-        termsAndConditions: [
-            '1. Goods once sold will not be taken back or exchanged, except for manufacturing defects under applicable warranty.',
-            '2. We are the manufacturer of the goods supplied. Warranty, if any, will be as per our company’s standard terms and applicable law.',
-            '3. The buyer is responsible for verifying the quantity and quality of goods at the time of delivery.',
-            '4. Subject to local jurisdiction.'
-        ],
+        termsAndConditions: resolvedTerms,
         emptyRowHeightNeededInPx: 0
     };
 
