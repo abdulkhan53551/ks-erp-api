@@ -33,7 +33,7 @@ const receiptAllocationItemSchema = Joi.object({
         'number.min': 'Write-off discount cannot be negative'
     }),
     writeOffReason: Joi.when('writeOffAmount', {
-        is: Joi.number().greater(0),
+        is: Joi.number().greater(0).required(),
         then: Joi.string().trim().min(2).max(255).required().messages({
             'any.required': 'Write-off reason is required when write-off discount is applied.',
             'string.empty': 'Write-off reason is required when write-off discount is applied.',
@@ -66,7 +66,7 @@ const vendorPaymentAllocationItemSchema = Joi.object({
         'number.min': 'Write-off discount cannot be negative'
     }),
     writeOffReason: Joi.when('writeOffAmount', {
-        is: Joi.number().greater(0),
+        is: Joi.number().greater(0).required(),
         then: Joi.string().trim().min(2).max(255).required().messages({
             'any.required': 'Write-off reason is required when write-off discount is applied.',
             'string.empty': 'Write-off reason is required when write-off discount is applied.',

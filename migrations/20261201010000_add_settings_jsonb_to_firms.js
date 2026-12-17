@@ -41,10 +41,17 @@ exports.up = async function (knex) {
                 paddingDigits: 4,
                 startNumber: 1
             },
-            purchaseOrder: {
-                prefix: 'PO',
+            paymentReceipt: {
+                prefix: 'REC',
                 separator: '-',
-                yearFormat: 'YYYY',
+                yearFormat: 'NONE',
+                paddingDigits: 4,
+                startNumber: 1
+            },
+            vendorPayment: {
+                prefix: 'PAY',
+                separator: '-',
+                yearFormat: 'NONE',
                 paddingDigits: 4,
                 startNumber: 1
             }
