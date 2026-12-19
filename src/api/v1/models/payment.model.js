@@ -3,6 +3,7 @@ const { fetchPageData, buildPagination } = require("../../../utils/pagination");
 const { db } = require("../database");
 const { getContext } = require("../helpers/requestContext");
 const { ApiError } = require("../services/ApiError");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 let paymentStatusMap = null;
 const getPaymentStatusIds = async (trx = null) => {
@@ -17,33 +18,23 @@ const getPaymentStatusIds = async (trx = null) => {
 };
 
 /**
- * Generate sequential payment number for a firm (REC-0001 for INWARD, PAY-0001 for OUTWARD)
+ * Read-only preview of next payment / receipt number (O(1))
  */
-const generateNextPaymentNumber = async (firmId, paymentType = 'INWARD', trx = null) => {
-    const prefix = paymentType === 'OUTWARD' ? 'PAY' : 'REC';
-    const query = (trx || db)('payments')
-        .select('payment_no')
-        .where({ firm_id: firmId, payment_type: paymentType })
-        .where('payment_no', 'like', `${prefix}-%`)
-        .orderBy('id', 'desc')
-        .first();
-
-    const lastPayment = await query;
-    if (!lastPayment || !lastPayment.payment_no) {
-        return `${prefix}-0001`;
-    }
-
-    const regex = new RegExp(`${prefix}-(\\d+)`);
-    const match = lastPayment.payment_no.match(regex);
-    if (!match) {
-        return `${prefix}-0001`;
-    }
-
-    const nextNum = parseInt(match[1], 10) + 1;
-    return `${prefix}-${String(nextNum).padStart(4, '0')}`;
+const previewNextPaymentNumber = async (firmId, paymentType = 'INWARD') => {
+    const moduleKey = paymentType === 'OUTWARD' ? 'vendorPayment' : 'paymentReceipt';
+    return await previewNextDocumentNumber(firmId, moduleKey);
 };
 
-const generateNextReceiptNumber = async (firmId, trx = null) => {
+/**
+ * Atomically issue sequential payment number inside trx using document_sequences (O(1))
+ * (paymentReceipt for INWARD, vendorPayment for OUTWARD)
+ */
+const generateNextPaymentNumber = async (firmId, paymentType = 'INWARD', trx = db) => {
+    const moduleKey = paymentType === 'OUTWARD' ? 'vendorPayment' : 'paymentReceipt';
+    return await issueNextDocumentNumber(firmId, moduleKey, trx);
+};
+
+const generateNextReceiptNumber = async (firmId, trx = db) => {
     return await generateNextPaymentNumber(firmId, 'INWARD', trx);
 };
 
@@ -89,13 +80,6 @@ const createReceiptTransaction = async (receiptData) => {
                 continue; // Skip zero-amount rows
             }
 
-            if (writeOffAmount.gt(0) && (!item.writeOffReason || !item.writeOffReason.trim())) {
-                throw new ApiError({
-                    statusCode: 400,
-                    message: `Write-off reason is required for invoice #${item.invoiceId} when a write-off amount is specified.`
-                });
-            }
-
             allocatedSum = allocatedSum.plus(allocAmount);
 
             // 2. Lock invoice row and verify balance
@@ -130,7 +114,7 @@ const createReceiptTransaction = async (receiptData) => {
                 allocAmount,
                 tdsAmount,
                 writeOffAmount,
-                writeOffReason: item.writeOffReason?.trim() || null,
+                writeOffReason: item.writeOffReason ?? null,
                 totalSettled
             });
         }
@@ -151,6 +135,20 @@ const createReceiptTransaction = async (receiptData) => {
         }
 
         const unallocatedAmountDec = totalAmountDec.minus(allocatedSum);
+
+        // Guard: If partyId is missing/null, excess advance is strictly not permitted
+        if (!partyId && unallocatedAmountDec.gt(0.01)) {
+            throw new ApiError({
+                statusCode: 422,
+                message: `For walk-in/unregistered customers, payment amount cannot exceed invoice settlement amount. Excess advance of ₹${unallocatedAmountDec.toFixed(2)} is not allowed without a registered customer.`
+            });
+        }
+
+        // Snapshot customer name from allocated invoice if partyId is null
+        let resolvedCustomerName = null;
+        if (!partyId && processedAllocations.length > 0) {
+            resolvedCustomerName = processedAllocations[0].invoice.customer_name || 'Walk-in Customer';
+        }
 
         // 3. Generate sequential receipt number
         const paymentNo = await generateNextPaymentNumber(effectiveFirmId, 'INWARD', trx);
@@ -175,16 +173,17 @@ const createReceiptTransaction = async (receiptData) => {
             payment_no: paymentNo,
             payment_type: 'INWARD',
             payment_date: paymentDate,
-            party_id: partyId,
+            party_id: partyId || null,
+            customer_name: resolvedCustomerName,
             total_amount: totalAmountDec.toNumber(),
             allocated_amount: allocatedSum.toNumber(),
             unallocated_amount: unallocatedAmountDec.toNumber(),
             payment_mode_id: paymentModeId,
-            reference_no: referenceNo?.trim() || null,
-            reference_date: referenceDate || null,
-            bank_name: bankName?.trim() || null,
+            reference_no: referenceNo ?? null,
+            reference_date: referenceDate ?? null,
+            bank_name: bankName ?? null,
             status: 'COMPLETED',
-            notes: notes?.trim() || null
+            notes: notes ?? null
         }).returning('*');
 
         // 5. Insert allocations and update invoice balances & statuses
@@ -271,13 +270,6 @@ const createVendorPaymentTransaction = async (paymentData) => {
                 continue; // Skip zero-amount rows
             }
 
-            if (writeOffAmount.gt(0) && (!item.writeOffReason || !item.writeOffReason.trim())) {
-                throw new ApiError({
-                    statusCode: 400,
-                    message: `Write-off reason is required for bill #${item.vendorBillId} when a write-off amount is specified.`
-                });
-            }
-
             allocatedSum = allocatedSum.plus(allocAmount);
 
             // Lock vendor bill row and verify balance
@@ -312,7 +304,7 @@ const createVendorPaymentTransaction = async (paymentData) => {
                 allocAmount,
                 tdsAmount,
                 writeOffAmount,
-                writeOffReason: item.writeOffReason?.trim() || null,
+                writeOffReason: item.writeOffReason ?? null,
                 totalSettled
             });
         }
@@ -362,11 +354,11 @@ const createVendorPaymentTransaction = async (paymentData) => {
             allocated_amount: allocatedSum.toNumber(),
             unallocated_amount: unallocatedAmountDec.toNumber(),
             payment_mode_id: paymentModeId,
-            reference_no: referenceNo?.trim() || null,
-            reference_date: referenceDate || null,
-            bank_name: bankName?.trim() || null,
+            reference_no: referenceNo ?? null,
+            reference_date: referenceDate ?? null,
+            bank_name: bankName ?? null,
             status: 'COMPLETED',
-            notes: notes?.trim() || null
+            notes: notes ?? null
         }).returning('*');
 
         // Insert allocations and update vendor bill balances & statuses
@@ -446,13 +438,6 @@ const applyCustomerAdvanceTransaction = async ({ paymentId, allocations = [] }) 
 
             if (totalSettled.lte(0)) continue;
 
-            if (writeOffAmount.gt(0) && (!item.writeOffReason || !item.writeOffReason.trim())) {
-                throw new ApiError({
-                    statusCode: 400,
-                    message: `Write-off reason is required for invoice #${item.invoiceId}.`
-                });
-            }
-
             totalAllocatedCash = totalAllocatedCash.plus(allocAmount);
 
             // Lock invoice and verify it belongs to same customer
@@ -491,7 +476,7 @@ const applyCustomerAdvanceTransaction = async ({ paymentId, allocations = [] }) 
                 allocAmount,
                 tdsAmount,
                 writeOffAmount,
-                writeOffReason: item.writeOffReason?.trim() || null,
+                writeOffReason: item.writeOffReason ?? null,
                 totalSettled
             });
         }
@@ -734,7 +719,7 @@ const fetchAllReceipts = async (query = {}) => {
             'fb.branch_name as firmBranchName',
             'fb.branch_code as firmBranchCode',
             'f.firm_name as firmName',
-            db.raw('COALESCE(pt.display_name, pt.legal_name) as "customerName"'),
+            db.raw("COALESCE(pt.display_name, pt.legal_name, p.customer_name, 'Direct Customer') as \"customerName\""),
             'p.total_amount as totalAmount',
             'p.allocated_amount as allocatedAmount',
             'p.unallocated_amount as unallocatedAmount',
@@ -772,7 +757,8 @@ const fetchAllReceipts = async (query = {}) => {
             this.where('p.payment_no', 'ILIKE', `%${search}%`)
                 .orWhere('p.reference_no', 'ILIKE', `%${search}%`)
                 .orWhere('pt.legal_name', 'ILIKE', `%${search}%`)
-                .orWhere('pt.display_name', 'ILIKE', `%${search}%`);
+                .orWhere('pt.display_name', 'ILIKE', `%${search}%`)
+                .orWhere('p.customer_name', 'ILIKE', `%${search}%`);
         });
     }
 
@@ -834,7 +820,8 @@ const fetchReceiptsMeta = async (query = {}) => {
             this.where('p.payment_no', 'ILIKE', `%${search}%`)
                 .orWhere('p.reference_no', 'ILIKE', `%${search}%`)
                 .orWhere('pt.legal_name', 'ILIKE', `%${search}%`)
-                .orWhere('pt.display_name', 'ILIKE', `%${search}%`);
+                .orWhere('pt.display_name', 'ILIKE', `%${search}%`)
+                .orWhere('p.customer_name', 'ILIKE', `%${search}%`);
         });
     }
 
@@ -1054,7 +1041,8 @@ const fetchVendorPaymentsMeta = async (query = {}) => {
             this.where('p.payment_no', 'ILIKE', `%${search}%`)
                 .orWhere('p.reference_no', 'ILIKE', `%${search}%`)
                 .orWhere('pt.legal_name', 'ILIKE', `%${search}%`)
-                .orWhere('pt.display_name', 'ILIKE', `%${search}%`);
+                .orWhere('pt.display_name', 'ILIKE', `%${search}%`)
+                .orWhere('p.customer_name', 'ILIKE', `%${search}%`);
         });
     }
 
@@ -1158,9 +1146,9 @@ const fetchPaymentById = async (id) => {
             'p.payment_type as paymentType',
             'p.payment_date as paymentDate',
             'p.party_id as partyId',
-            db.raw('COALESCE(pt.display_name, pt.legal_name) as "partyName"'),
+            db.raw("COALESCE(pt.display_name, pt.legal_name, p.customer_name, 'Direct Customer') as \"partyName\""),
             'pt.legal_name as partyLegalName',
-            'pt.display_name as partyDisplayName',
+            db.raw("COALESCE(pt.display_name, p.customer_name) as partyDisplayName"),
             'pt.gstin as partyGstin',
             'p.total_amount as totalAmount',
             'p.allocated_amount as allocatedAmount',
@@ -1571,8 +1559,89 @@ const bulkRestorePayments = async (paymentIds = []) => {
     });
 };
 
+/**
+ * Update non-financial metadata for a payment (receipt or vendor payment).
+ * Strictly forbids altering total_amount, party_id, firm_id, allocations, or status
+ * to preserve ledger balances and invoice settlement integrity.
+ */
+const updatePaymentMetadata = async (paymentId, payload = {}) => {
+    const { firmId = 0 } = getContext();
+
+    return await db.transaction(async (trx) => {
+        const payment = await trx('payments')
+            .where({ id: paymentId })
+            .andWhere(function () {
+                if (firmId) this.where({ firm_id: firmId });
+            })
+            .andWhere({ is_active: true })
+            .first();
+
+        if (!payment) {
+            throw new ApiError({
+                statusCode: 404,
+                message: 'Payment record not found or inactive.'
+            });
+        }
+
+        if (payment.status === 'CANCELLED') {
+            throw new ApiError({
+                statusCode: 400,
+                message: 'Cannot edit details of a cancelled payment record.'
+            });
+        }
+
+        const updateFields = {
+            payment_date: payload.paymentDate,
+            bank_name: payload.bankName,
+            reference_no: payload.referenceNo,
+            reference_date: payload.referenceDate,
+            notes: payload.notes
+        };
+
+        if (payload.paymentModeId !== undefined) {
+            const mode = await trx('payment_modes')
+                .where({ id: payload.paymentModeId, is_active: true })
+                .first();
+            if (!mode) {
+                throw new ApiError({ statusCode: 400, message: 'Invalid payment mode selected.' });
+            }
+            updateFields.payment_mode_id = payload.paymentModeId;
+        }
+
+        await trx('payments').where({ id: paymentId }).update(updateFields);
+
+        // Fetch refreshed record
+        const updatedPayment = await trx('payments as p')
+            .select(
+                'p.id',
+                'p.payment_no as paymentNo',
+                'p.payment_type as paymentType',
+                'p.payment_date as paymentDate',
+                'p.party_id as partyId',
+                'p.customer_name as customerName',
+                'p.total_amount as totalAmount',
+                'p.allocated_amount as allocatedAmount',
+                'p.unallocated_amount as unallocatedAmount',
+                'p.payment_mode_id as paymentModeId',
+                'pm.label as paymentMode',
+                'p.reference_no as referenceNo',
+                'p.reference_date as referenceDate',
+                'p.bank_name as bankName',
+                'p.status',
+                'p.notes',
+                'p.updated_at as updatedAt'
+            )
+            .leftJoin('payment_modes as pm', 'p.payment_mode_id', 'pm.id')
+            .where('p.id', paymentId)
+            .first();
+
+        return updatedPayment;
+    });
+};
+
 module.exports = {
     getPaymentStatusIds,
+    previewNextPaymentNumber,
     generateNextPaymentNumber,
     generateNextReceiptNumber,
     createReceiptTransaction,
@@ -1585,6 +1654,7 @@ module.exports = {
     restorePaymentById,
     bulkDeletePayments,
     bulkRestorePayments,
+    updatePaymentMetadata,
     fetchAllReceipts,
     fetchReceiptsMeta,
     fetchReceiptsSummary,

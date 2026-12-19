@@ -107,7 +107,10 @@ const createPurchaseOrder = asyncHandler(async (req, res) => {
 
     let resolvedFirmBranchId = body.firmBranchId ? Number(body.firmBranchId) : (branchId ? Number(branchId) : null);
     if (!resolvedFirmBranchId && firmId) {
-        const defaultBranch = await db('firm_branches').where({ firm_id: firmId, is_head_office: true, is_active: true, is_deleted: false }).first();
+        const defaultBranch = await db('firm_branches')
+            .where({ firm_id: firmId, is_head_office: true, is_active: true })
+            .whereNull('deleted_at')
+            .first();
         if (defaultBranch) resolvedFirmBranchId = defaultBranch.id;
     }
 
@@ -116,6 +119,7 @@ const createPurchaseOrder = asyncHandler(async (req, res) => {
         po_no: body.poNo,
         po_date: body.poDate,
         customer_name: body.customerName,
+        customer_gstin: body.customerGstin ? String(body.customerGstin).trim().toUpperCase() : null,
         party_id: body.partyId ? Number(body.partyId) : null,
         party_branch_id: body.partyBranchId ? Number(body.partyBranchId) : null,
         billing_address: body.billingAddress || null,
@@ -124,6 +128,12 @@ const createPurchaseOrder = asyncHandler(async (req, res) => {
         valid_until: body.validUntil || null,
         payment_terms: body.paymentTerms || null,
         advance_percentage: body.advancePercentage !== undefined ? Number(body.advancePercentage) : 0,
+        cgst: body.cgst !== undefined && body.cgst !== null ? Number(body.cgst) : 0,
+        sgst: body.sgst !== undefined && body.sgst !== null ? Number(body.sgst) : 0,
+        igst: body.igst !== undefined && body.igst !== null ? Number(body.igst) : 0,
+        other: body.other !== undefined && body.other !== null ? Number(body.other) : 0,
+        round_off: body.roundOff !== undefined && body.roundOff !== null ? Number(body.roundOff) : 0,
+        is_inter_state: body.isInterState !== undefined ? Boolean(body.isInterState) : false,
         firm_id: firmId,
         firm_branch_id: resolvedFirmBranchId,
         status: body.status || 'OPEN',
@@ -162,12 +172,19 @@ const updatePurchaseOrder = asyncHandler(async (req, res) => {
         po_no: body.poNo,
         po_date: body.poDate,
         customer_name: body.customerName,
+        customer_gstin: body.customerGstin !== undefined ? (body.customerGstin ? String(body.customerGstin).trim().toUpperCase() : null) : undefined,
         billing_address: body.billingAddress,
         delivery_address: body.deliveryAddress,
         delivery_due_date: body.deliveryDueDate,
         valid_until: body.validUntil,
         payment_terms: body.paymentTerms,
         advance_percentage: body.advancePercentage !== undefined ? Number(body.advancePercentage) : undefined,
+        cgst: body.cgst !== undefined ? (body.cgst !== null ? Number(body.cgst) : 0) : undefined,
+        sgst: body.sgst !== undefined ? (body.sgst !== null ? Number(body.sgst) : 0) : undefined,
+        igst: body.igst !== undefined ? (body.igst !== null ? Number(body.igst) : 0) : undefined,
+        other: body.other !== undefined ? (body.other !== null ? Number(body.other) : 0) : undefined,
+        round_off: body.roundOff !== undefined ? (body.roundOff !== null ? Number(body.roundOff) : 0) : undefined,
+        is_inter_state: body.isInterState !== undefined ? Boolean(body.isInterState) : undefined,
         status: body.status,
         notes: body.notes
     };

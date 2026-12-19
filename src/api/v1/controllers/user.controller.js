@@ -25,6 +25,7 @@ const {
     saveUserAssignments,
     fetchUserCountsByFirm,
     getSuperAdminRoleId,
+    ensureAnotherActiveSuperAdminRemains,
     canManageTargetUser,
     validateBulkUserOperation
 } = require('../models/user.model.js');
@@ -230,6 +231,8 @@ const deleteUser = asyncHandler(async (req, res) => {
         throw new ApiError({ statusCode: check.statusCode, message: check.message });
     }
 
+    await ensureAnotherActiveSuperAdminRemains([targetUserId]);
+
     if (isPermanent) {
         await permanentDeleteUser(targetUserId);
         await deleteRefreshTokenByUserID(targetUserId);
@@ -287,7 +290,7 @@ const bulkDeleteUsersController = asyncHandler(async (req, res) => {
         throw new ApiError({ statusCode: 400, message: 'No valid user IDs to delete (cannot delete own account).' });
     }
 
-    const check = await validateBulkUserOperation(filteredIds, req.user, { permanent });
+    const check = await validateBulkUserOperation(filteredIds, req.user, { permanent, removesAccess: true });
     if (!check.allowed) {
         throw new ApiError({ statusCode: check.statusCode, message: check.message });
     }
@@ -366,6 +369,10 @@ const changeUserRole = asyncHandler(async (req, res) => {
         throw new ApiError({ statusCode: check.statusCode, message: check.message });
     }
 
+    if (superAdminRoleId && parseInt(roleId, 10) !== superAdminRoleId) {
+        await ensureAnotherActiveSuperAdminRemains([targetUserId]);
+    }
+
     // Role hierarchy check on assigned roleId:
     if (!isCallerSuperAdmin) {
         const callerHighestRoleId = await getUserHighestRoleId(req.user.id);
@@ -381,6 +388,7 @@ const changeUserRole = asyncHandler(async (req, res) => {
     }
 
     await updateUserRole(targetUserId, roleId);
+    await deleteRefreshTokenByUserID(targetUserId);
     invalidateUserTenantCache(targetUserId);
 
     return res.status(200).json(
@@ -418,6 +426,10 @@ const toggleUserStatus = asyncHandler(async (req, res) => {
             statusCode: 400,
             message: 'Cannot toggle active status for an unapproved account. Please approve the user registration first.'
         });
+    }
+
+    if (!isActive) {
+        await ensureAnotherActiveSuperAdminRemains([targetUserId]);
     }
 
     await updateUserActiveStatus(targetUserId, isActive);
@@ -568,6 +580,7 @@ const updateUserAssignments = asyncHandler(async (req, res) => {
 
         // Promote to Super Admin
         await saveUserAssignments(targetUserId, { isSuperAdmin: true, assignments: [] });
+        await deleteRefreshTokenByUserID(targetUserId);
         invalidateUserTenantCache(targetUserId);
 
         return res.status(200).json(new ApiResponse({
@@ -581,6 +594,19 @@ const updateUserAssignments = asyncHandler(async (req, res) => {
         throw new ApiError({ statusCode: 400, message: 'assignments must be an array.' });
     }
 
+    // Prevent removing/demoting the last active Super Administrator
+    if (targetIsSuperAdmin) {
+        await ensureAnotherActiveSuperAdminRemains([targetUserId]);
+    }
+
+    // Firm/branch assignments cannot assign the global Super Administrator role regardless of caller rank
+    if (superAdminRoleId && assignments.some(a => parseInt(a.roleId, 10) === superAdminRoleId)) {
+        throw new ApiError({
+            statusCode: 400,
+            message: 'Super Administrator role cannot be assigned at firm or branch level. Enable Global Super Administrator instead.'
+        });
+    }
+
     let scopedFirmIds = null;
     if (!isCallerSuperAdmin) {
         const { allowedFirmIds } = await getUserAllowedFirms(req.user?.id);
@@ -592,19 +618,13 @@ const updateUserAssignments = asyncHandler(async (req, res) => {
         const callerHighestRoleId = await getUserHighestRoleId(req.user.id);
 
         // Verify that every assignment's firmId is within caller's allowed firms
-        // and cannot assign super-admin role or any role equal to or higher than caller
+        // and caller cannot assign any role equal to or higher than caller
         for (const a of assignments) {
             const firmId = parseInt(a.firmId, 10);
             if (!allowedFirmIds.has(firmId)) {
                 throw new ApiError({
                     statusCode: 403,
                     message: `Access denied: You cannot assign users to firm #${firmId} as you do not administer it.`
-                });
-            }
-            if (superAdminRoleId && parseInt(a.roleId, 10) === superAdminRoleId) {
-                throw new ApiError({
-                    statusCode: 403,
-                    message: 'Access denied: The Super Administrator role cannot be assigned at firm or branch level.'
                 });
             }
             if (callerHighestRoleId) {
@@ -655,6 +675,7 @@ const updateUserAssignments = asyncHandler(async (req, res) => {
     }
 
     await saveUserAssignments(targetUserId, { isSuperAdmin: false, assignments: normalizedAssignments, scopedFirmIds });
+    await deleteRefreshTokenByUserID(targetUserId);
     invalidateUserTenantCache(targetUserId);
 
     return res.status(200).json(new ApiResponse({

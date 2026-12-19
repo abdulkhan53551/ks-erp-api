@@ -18,6 +18,7 @@ const fetchAllPurchaseOrder = async (query) => {
                 'PO.po_date AS poDate',
                 'PO.status',
                 'PO.customer_name AS customerName',
+                'PO.customer_gstin AS customerGstin',
                 'PO.party_id AS partyId',
                 'P.legal_name AS partyLegalName',
                 'P.display_name AS partyDisplayName',
@@ -280,17 +281,23 @@ const fetchPurchaseOrderById = async (id) => {
                 'PO.po_date AS poDate',
                 'PO.status',
                 'PO.customer_name AS customerName',
+                'PO.customer_gstin AS customerGstin',
                 'PO.party_id AS partyId',
                 'P.legal_name AS partyLegalName',
                 'P.display_name AS partyDisplayName',
                 'P.gstin AS partyGstin',
                 'PO.party_branch_id AS partyBranchId',
                 'PB.branch_name AS partyBranchName',
+                'PB.gstin AS partyBranchGstin',
+                'PB.state_id AS partyBranchStateId',
                 'PO.firm_id AS firmId',
                 'F.firm_name AS firmName',
+                'F.gstin AS firmGstin',
                 'PO.firm_branch_id AS firmBranchId',
                 'FB.branch_name AS firmBranchName',
                 'FB.branch_code AS firmBranchCode',
+                'FB.gstin AS firmBranchGstin',
+                'FB.state_id AS branchStateId',
                 'PO.billing_address AS billingAddress',
                 'PO.delivery_address AS deliveryAddress',
                 'PO.delivery_due_date AS deliveryDueDate',
@@ -300,7 +307,13 @@ const fetchPurchaseOrderById = async (id) => {
                 'PO.total_quantity AS totalQuantity',
                 'PO.sub_total AS subTotal',
                 'PO.taxable_amount AS taxableAmount',
+                'PO.cgst',
+                'PO.sgst',
+                'PO.igst',
                 'PO.tax_amount AS taxAmount',
+                'PO.other',
+                'PO.round_off AS roundOff',
+                'PO.is_inter_state AS isInterState',
                 'PO.total_amount AS totalAmount',
                 'PO.notes',
                 'PO.created_at AS createdAt',
@@ -383,12 +396,16 @@ const fetchPurchaseOrderByInvoiceId = async (invoiceId, includeUnmappedPurchaseO
                 'PO.po_date AS poDate',
                 'PO.status',
                 'PO.customer_name AS customerName',
+                'PO.customer_gstin AS customerGstin',
                 'PO.party_id AS partyId',
                 'PO.total_amount AS totalAmount',
                 'PO.total_quantity AS totalQuantity'
             )
-            .where('PO.firm_id', firmId)
-            .andWhere('PO.is_active', true);
+            .where('PO.is_active', true);
+
+        if (firmId) {
+            baseQuery.andWhere('PO.firm_id', firmId);
+        }
 
         if (includeUnmappedPurchaseOrders) {
             baseQuery.andWhere(function () {
@@ -433,52 +450,57 @@ const fetchPurchaseOrderByInvoiceId = async (invoiceId, includeUnmappedPurchaseO
     }
 };
 
+const isPoUniqueConstraintError = (err) =>
+    err?.constraint === 'purchase_orders_firm_party_po_no_unique' ||
+    err?.constraint === 'purchase_orders_firm_id_po_no_unique';
+
+const computePurchaseOrderTotals = (headerData = {}, items = null, existingPo = null) => {
+    const hasItems = Array.isArray(items);
+    const totalQty = hasItems
+        ? items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0)
+        : Number(headerData.total_quantity ?? existingPo?.total_quantity ?? 0);
+    const taxableAmount = hasItems
+        ? Number(items.reduce((sum, it) => sum + (Number(it.taxableAmount ?? ((Number(it.qty) || 1) * (Number(it.rate) || 0))) || 0), 0).toFixed(2))
+        : Number(headerData.taxable_amount ?? existingPo?.taxable_amount ?? 0);
+    const cgstTotal = hasItems
+        ? Number(items.reduce((sum, it) => sum + (Number(it.cgst) || 0), 0).toFixed(2))
+        : Number(headerData.cgst ?? existingPo?.cgst ?? 0);
+    const sgstTotal = hasItems
+        ? Number(items.reduce((sum, it) => sum + (Number(it.sgst) || 0), 0).toFixed(2))
+        : Number(headerData.sgst ?? existingPo?.sgst ?? 0);
+    const igstTotal = hasItems
+        ? Number(items.reduce((sum, it) => sum + (Number(it.igst) || 0), 0).toFixed(2))
+        : Number(headerData.igst ?? existingPo?.igst ?? 0);
+    const taxAmount = Number((cgstTotal + sgstTotal + igstTotal).toFixed(2));
+    const other = Number((headerData.other !== undefined ? headerData.other : (existingPo?.other ?? 0)) || 0);
+    const roundOff = Number((headerData.round_off !== undefined ? headerData.round_off : (existingPo?.round_off ?? 0)) || 0);
+    const totalAmount = Number((taxableAmount + taxAmount + other + roundOff).toFixed(2));
+
+    return {
+        total_quantity: totalQty,
+        sub_total: taxableAmount,
+        taxable_amount: taxableAmount,
+        cgst: cgstTotal,
+        sgst: sgstTotal,
+        igst: igstTotal,
+        tax_amount: taxAmount,
+        other,
+        round_off: roundOff,
+        total_amount: totalAmount,
+    };
+};
+
 // Insert a new purchase order
 const insertPurchaseOrder = async (headerData, items = []) => {
-    // 1. Check if po_no already exists in active or trashed state
-    const existingPO = await db('purchase_orders')
-        .select('id', 'is_active', 'po_no')
-        .where({ firm_id: headerData.firm_id, po_no: headerData.po_no })
-        .first();
+    const cleanPoNo = String(headerData.po_no || '').trim();
+    headerData.po_no = cleanPoNo;
 
-    if (existingPO) {
-        if (existingPO.is_active) {
-            throw new ApiError({
-                statusCode: 409,
-                message: `Purchase Order '${headerData.po_no}' already exists.`
-            });
-        } else {
-            throw new ApiError({
-                statusCode: 409,
-                message: `Purchase Order '${headerData.po_no}' is currently in the Trash. Please restore it from the Recycle Bin or use a different PO number.`
-            });
-        }
-    }
+    // Aggregate financial totals from items, other charges, and round off
+    const computedTotals = computePurchaseOrderTotals(headerData, Array.isArray(items) ? items : []);
+    Object.assign(headerData, computedTotals);
 
-    // 2. Aggregate financial totals from items
-    let totalQty = headerData.total_quantity || 0;
-    let taxableAmount = headerData.taxable_amount || 0;
-    let taxAmount = headerData.tax_amount || 0;
-    let totalAmount = headerData.total_amount || 0;
-
-    if (Array.isArray(items) && items.length > 0) {
-        totalQty = items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-        taxableAmount = items.reduce((sum, it) => sum + (Number(it.taxableAmount || ((Number(it.qty) || 1) * (Number(it.rate) || 0))) || 0), 0);
-        const cgstTotal = items.reduce((sum, it) => sum + (Number(it.cgst) || 0), 0);
-        const sgstTotal = items.reduce((sum, it) => sum + (Number(it.sgst) || 0), 0);
-        const igstTotal = items.reduce((sum, it) => sum + (Number(it.igst) || 0), 0);
-        taxAmount = cgstTotal + sgstTotal + igstTotal;
-        totalAmount = Number((taxableAmount + taxAmount).toFixed(2));
-    }
-
-    headerData.total_quantity = totalQty;
-    headerData.sub_total = taxableAmount;
-    headerData.taxable_amount = taxableAmount;
-    headerData.tax_amount = taxAmount;
-    headerData.total_amount = totalAmount;
-
-    return await db.transaction(async (trx) => {
-        try {
+    try {
+        return await db.transaction(async (trx) => {
             const [result] = await trx('purchase_orders').insert(headerData).returning('id');
             const poId = result?.id || null;
 
@@ -509,42 +531,39 @@ const insertPurchaseOrder = async (headerData, items = []) => {
             }
 
             return poId;
-        } catch (err) {
-            if (err.constraint === 'purchase_orders_firm_id_po_no_unique') {
-                throw new ApiError({
-                    statusCode: 409,
-                    message: 'Duplicate purchase order number found in this firm.',
-                });
-            }
-            if (err instanceof ApiError) {
-                throw err;
-            }
+        });
+    } catch (err) {
+        if (isPoUniqueConstraintError(err)) {
             throw new ApiError({
-                statusCode: 500,
-                message: `Something went wrong while inserting purchase order data: ${err.message || ''}`,
+                statusCode: 409,
+                message: `Purchase Order '${cleanPoNo}' already exists for this customer.`,
             });
         }
-    });
+        if (err instanceof ApiError) {
+            throw err;
+        }
+        throw new ApiError({
+            statusCode: 500,
+            message: `Something went wrong while inserting purchase order data: ${err.message || ''}`,
+        });
+    }
 };
 
 // Update purchase order by ID
 const updatePurchaseOrderById = async (id, headerData, items) => {
-    return await db.transaction(async (trx) => {
-        try {
-            if (Array.isArray(items)) {
-                const totalQty = items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-                const taxableAmount = items.reduce((sum, it) => sum + (Number(it.taxableAmount || ((Number(it.qty) || 1) * (Number(it.rate) || 0))) || 0), 0);
-                const cgstTotal = items.reduce((sum, it) => sum + (Number(it.cgst) || 0), 0);
-                const sgstTotal = items.reduce((sum, it) => sum + (Number(it.sgst) || 0), 0);
-                const igstTotal = items.reduce((sum, it) => sum + (Number(it.igst) || 0), 0);
-                const taxAmount = cgstTotal + sgstTotal + igstTotal;
-                const totalAmount = Number((taxableAmount + taxAmount).toFixed(2));
+    try {
+        return await db.transaction(async (trx) => {
+            if (headerData.po_no !== undefined) {
+                headerData.po_no = String(headerData.po_no || '').trim();
+            }
 
-                headerData.total_quantity = totalQty;
-                headerData.sub_total = taxableAmount;
-                headerData.taxable_amount = taxableAmount;
-                headerData.tax_amount = taxAmount;
-                headerData.total_amount = totalAmount;
+            const existingPo = (Array.isArray(items) || headerData.other !== undefined || headerData.round_off !== undefined)
+                ? await trx('purchase_orders').where({ id }).first()
+                : null;
+
+            if (Array.isArray(items) || headerData.other !== undefined || headerData.round_off !== undefined) {
+                const computedTotals = computePurchaseOrderTotals(headerData, Array.isArray(items) ? items : null, existingPo);
+                Object.assign(headerData, computedTotals);
             }
 
             let affectedRows = 0;
@@ -582,22 +601,24 @@ const updatePurchaseOrderById = async (id, headerData, items) => {
             await syncPurchaseOrderBillingProgress(trx, id);
 
             return affectedRows || 1;
-        } catch (err) {
-            if (err.constraint === 'purchase_orders_firm_id_po_no_unique') {
-                throw new ApiError({
-                    statusCode: 409,
-                    message: 'Duplicate purchase order number found in this firm.',
-                });
-            }
-            if (err instanceof ApiError) {
-                throw err;
-            }
+        });
+    } catch (err) {
+        if (isPoUniqueConstraintError(err)) {
             throw new ApiError({
-                statusCode: 500,
-                message: `Something went wrong while updating purchase order data: ${err.message || ''}`,
+                statusCode: 409,
+                message: headerData.po_no
+                    ? `Purchase Order '${headerData.po_no}' already exists for this customer.`
+                    : 'Duplicate purchase order number found for this customer.',
             });
         }
-    });
+        if (err instanceof ApiError) {
+            throw err;
+        }
+        throw new ApiError({
+            statusCode: 500,
+            message: `Something went wrong while updating purchase order data: ${err.message || ''}`,
+        });
+    }
 };
 
 // Delete purchase order by ID
@@ -1079,5 +1100,6 @@ module.exports = {
     restorePurchaseOrderById,
     bulkRestorePurchaseOrders,
     syncPurchaseOrderBillingProgress,
-    updateInvoicePurchaseOrderMapping
+    updateInvoicePurchaseOrderMapping,
+    computePurchaseOrderTotals
 };

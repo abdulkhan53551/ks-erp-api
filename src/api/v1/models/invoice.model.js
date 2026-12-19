@@ -6,6 +6,7 @@ const { ApiError } = require("../services/ApiError");
 const { updateInvoiceEwayBillMapping } = require("./ewayBill.model");
 const { updateInvoiceChallanMapping } = require("./invoiceChallan.model");
 const { updateInvoicePurchaseOrderMapping, syncPurchaseOrderBillingProgress } = require("./purchaseOrder.model");
+const { previewNextDocumentNumber, issueNextDocumentNumber } = require("../services/documentNumber.service");
 
 // Fetch all invoices
 const fetchAllInvoice = async (query) => {
@@ -18,7 +19,11 @@ const fetchAllInvoice = async (query) => {
             paymentStatus = '',
             startDate = '',
             endDate = '',
-            hasEwayBill = ''
+            hasEwayBill = '',
+            partyId = '',
+            isOverdue = '',
+            minAmount = '',
+            maxAmount = ''
         } = query;
         const isTrash = trash === true || trash === 'true';
         const { firmId = 0 } = getContext();
@@ -104,6 +109,40 @@ const fetchAllInvoice = async (query) => {
             baseQuery.whereNull('EB.id');
         }
 
+        if (partyId) {
+            baseQuery.andWhere(function () {
+                this.where('I.party_id', partyId)
+                    .orWhereExists(function () {
+                        this.select('p_sub.id')
+                            .from('parties AS p_sub')
+                            .where('p_sub.id', partyId)
+                            .andWhere(function () {
+                                this.whereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."legal_name"))')
+                                    .orWhereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."display_name"))');
+                            });
+                    });
+            });
+        }
+
+        if (isOverdue === 'true' || isOverdue === true) {
+            baseQuery.andWhere('I.balance_amount', '>', 0)
+                .andWhere('I.due_date', '<', db.raw('CURRENT_DATE'));
+        }
+
+        if (minAmount !== undefined && minAmount !== null && minAmount !== '') {
+            const numMin = parseFloat(String(minAmount).replace(/,/g, ''));
+            if (!isNaN(numMin)) {
+                baseQuery.andWhere('I.total', '>=', numMin);
+            }
+        }
+
+        if (maxAmount !== undefined && maxAmount !== null && maxAmount !== '') {
+            const numMax = parseFloat(String(maxAmount).replace(/,/g, ''));
+            if (!isNaN(numMax)) {
+                baseQuery.andWhere('I.total', '<=', numMax);
+            }
+        }
+
         if (search) {
             baseQuery.where(function () {
                 this.where('I.invoice_no', 'ILIKE', `%${search}%`)
@@ -150,7 +189,11 @@ const fetchInvoiceMeta = async (query) => {
             paymentStatus = '',
             startDate = '',
             endDate = '',
-            hasEwayBill = ''
+            hasEwayBill = '',
+            partyId = '',
+            isOverdue = '',
+            minAmount = '',
+            maxAmount = ''
         } = query;
         const isTrash = trash === true || trash === 'true';
         const { firmId = 0 } = getContext();
@@ -196,6 +239,40 @@ const fetchInvoiceMeta = async (query) => {
             baseQuery.whereNull('EB.id');
         }
 
+        if (partyId) {
+            baseQuery.andWhere(function () {
+                this.where('I.party_id', partyId)
+                    .orWhereExists(function () {
+                        this.select('p_sub.id')
+                            .from('parties AS p_sub')
+                            .where('p_sub.id', partyId)
+                            .andWhere(function () {
+                                this.whereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."legal_name"))')
+                                    .orWhereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."display_name"))');
+                            });
+                    });
+            });
+        }
+
+        if (isOverdue === 'true' || isOverdue === true) {
+            baseQuery.andWhere('I.balance_amount', '>', 0)
+                .andWhere('I.due_date', '<', db.raw('CURRENT_DATE'));
+        }
+
+        if (minAmount !== undefined && minAmount !== null && minAmount !== '') {
+            const numMin = parseFloat(String(minAmount).replace(/,/g, ''));
+            if (!isNaN(numMin)) {
+                baseQuery.andWhere('I.total', '>=', numMin);
+            }
+        }
+
+        if (maxAmount !== undefined && maxAmount !== null && maxAmount !== '') {
+            const numMax = parseFloat(String(maxAmount).replace(/,/g, ''));
+            if (!isNaN(numMax)) {
+                baseQuery.andWhere('I.total', '<=', numMax);
+            }
+        }
+
         if (search) {
             baseQuery.where(function () {
                 this.where('I.invoice_no', 'ILIKE', `%${search}%`)
@@ -236,7 +313,11 @@ const fetchInvoiceSummary = async (query = {}) => {
             paymentStatus = '',
             startDate = '',
             endDate = '',
-            hasEwayBill = ''
+            hasEwayBill = '',
+            partyId = '',
+            isOverdue = '',
+            minAmount = '',
+            maxAmount = ''
         } = query;
         const isTrash = trash === true || trash === 'true';
         const { firmId = 0 } = getContext();
@@ -279,6 +360,40 @@ const fetchInvoiceSummary = async (query = {}) => {
             baseQuery.whereNotNull('EB.id');
         } else if (hasEwayBill === 'false' || hasEwayBill === false) {
             baseQuery.whereNull('EB.id');
+        }
+
+        if (partyId) {
+            baseQuery.andWhere(function () {
+                this.where('I.party_id', partyId)
+                    .orWhereExists(function () {
+                        this.select('p_sub.id')
+                            .from('parties AS p_sub')
+                            .where('p_sub.id', partyId)
+                            .andWhere(function () {
+                                this.whereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."legal_name"))')
+                                    .orWhereRaw('LOWER(TRIM("I"."customer_name")) = LOWER(TRIM("p_sub"."display_name"))');
+                            });
+                    });
+            });
+        }
+
+        if (isOverdue === 'true' || isOverdue === true) {
+            baseQuery.andWhere('I.balance_amount', '>', 0)
+                .andWhere('I.due_date', '<', db.raw('CURRENT_DATE'));
+        }
+
+        if (minAmount !== undefined && minAmount !== null && minAmount !== '') {
+            const numMin = parseFloat(String(minAmount).replace(/,/g, ''));
+            if (!isNaN(numMin)) {
+                baseQuery.andWhere('I.total', '>=', numMin);
+            }
+        }
+
+        if (maxAmount !== undefined && maxAmount !== null && maxAmount !== '') {
+            const numMax = parseFloat(String(maxAmount).replace(/,/g, ''));
+            if (!isNaN(numMax)) {
+                baseQuery.andWhere('I.total', '<=', numMax);
+            }
         }
 
         if (search) {
@@ -543,37 +658,16 @@ const calculateNextInvoiceNumber = (invoiceNo) => {
     return `${prefix}${nextNumber}`;
 };
 
-// Fetch next expected consecutive invoice number
-const fetchNextExpectedInvoiceNumber = async (firmId, trx = db) => {
-    const lastInvoice = await trx('invoices')
-        .select('invoice_no')
-        .where({ firm_id: firmId })
-        .orderBy('id', 'desc')
-        .first();
-
-    if (lastInvoice?.invoice_no) {
-        return calculateNextInvoiceNumber(lastInvoice.invoice_no);
-    }
-
-    const firm = await trx('firms')
-        .select('invoice_prefix', 'invoice_start_number')
-        .where({ id: firmId, is_active: true })
-        .first();
-
-    const prefix = firm?.invoice_prefix || 'INV';
-    const startNum = firm?.invoice_start_number || '1';
-    return `${prefix}${startNum}`;
+// Preview next expected consecutive invoice number (read-only O(1))
+const fetchNextExpectedInvoiceNumber = async (firmId) => {
+    return previewNextDocumentNumber(firmId, 'invoice');
 };
 
 // Insert invoice master data
 const insertInvoiceMaster = async (trx, data) => {
-    // 1. Pessimistic Row Lock on Firm:
-    // Serializes concurrent invoice creations for the same firm.
-    // PostgreSQL queues them sequentially, guaranteeing 100% race-condition safety.
     const firm = await trx('firms')
         .where({ id: data.firm_id })
-        .forUpdate()
-        .first();
+        .first('id');
 
     if (!firm) {
         throw new ApiError({
@@ -582,9 +676,8 @@ const insertInvoiceMaster = async (trx, data) => {
         });
     }
 
-    // 2. Pure Backend Auto-Assignment:
-    // Generate the true, guaranteed next consecutive invoice number under the lock
-    const nextInvoiceNo = await fetchNextExpectedInvoiceNumber(data.firm_id, trx);
+    // Atomic O(1) sequence allocation inside enclosing transaction
+    const nextInvoiceNo = await issueNextDocumentNumber(data.firm_id, 'invoice', trx);
     data.invoice_no = nextInvoiceNo;
 
     try {
