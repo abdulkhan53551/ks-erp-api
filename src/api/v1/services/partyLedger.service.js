@@ -691,6 +691,7 @@ const getPartyLedgerStatement = async ({ partyId, firmId, startDate, endDate, br
     firm: firmData,
     party: {
       id: party.id,
+      firmId: party.firm_id,
       partyCode: party.party_code,
       legalName: party.legal_name,
       displayName: party.display_name || party.legal_name,
