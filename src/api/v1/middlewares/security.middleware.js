@@ -32,7 +32,7 @@ const hppMiddleware = hpp();
  * 3. Global API Rate Limiter
  * - Window: 15 minutes
  * - Limit: 1,000 requests per IP (sufficient for heavy daily operations while preventing DoS flooding)
- * - Excludes Render.com health check probes (/health), PDF test routes, and pre-flight OPTIONS requests
+ * - Excludes Render.com health check probes (/health), PDF test routes, login (/auth/login), and pre-flight OPTIONS requests
  */
 const globalRateLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
@@ -40,11 +40,12 @@ const globalRateLimiter = rateLimit({
     standardHeaders: 'draft-7', // Returns RateLimit headers conforming to RFC standards
     legacyHeaders: false, // Disables X-RateLimit-* headers
     skip: (req) => {
-        // Exempt Render health check and pre-flight CORS requests
+        // Exempt Render health check, pre-flight CORS requests, and login endpoint
         return (
             req.method === 'OPTIONS' ||
             req.path === '/health' ||
-            req.path === '/test-pdf'
+            req.path === '/test-pdf' ||
+            req.path === '/auth/login'
         );
     },
     handler: (req, res) => {
@@ -60,7 +61,7 @@ const globalRateLimiter = rateLimit({
 /**
  * 4. Strict Authentication Rate Limiter
  * - Window: 15 minutes
- * - Limit: 15 attempts per IP on sensitive auth endpoints (/login, /forgot-password, /reset-password)
+ * - Limit: 15 attempts per IP on sensitive auth endpoints (/register, /forgot-password, /reset-password)
  * - Blocks brute-force dictionary attacks and credential stuffing
  */
 const authRateLimiter = rateLimit({
