@@ -102,7 +102,7 @@ app.use(hppMiddleware);
 app.use(express.static('public'))
 
 // Strict Auth Rate Limiter applied early before DB transaction to shield PostgreSQL pool from brute-force
-app.use(['/auth/login', '/auth/register', '/auth/forgot-password', '/auth/reset-password'], authRateLimiter);
+app.use(['/auth/register', '/auth/forgot-password', '/auth/reset-password'], authRateLimiter);
 
 app.use(setUserContext);
 app.use(dbTransaction); // <-- USE TRANSACTION MIDDLEWARE
