@@ -12,7 +12,12 @@ const setUserContext = require('./api/v1/middlewares/setUserContext')
 const routes = require('./api/v1/routes/index')
 const { ERROR_CODES } = require('./config/constants/statusCodeMap')
 const { fetchChallanPOEwayBillsForInvoice } = require('./api/v1/models/invoice.model')
-const { configuredHelmet, hppMiddleware, globalRateLimiter, authRateLimiter } = require('./api/v1/middlewares/security.middleware')
+const {
+  configuredHelmet,
+  hppMiddleware,
+  // globalRateLimiter,
+  // authRateLimiter
+} = require('./api/v1/middlewares/security.middleware')
 const { sanitizeMiddleware } = require('./api/v1/middlewares/sanitize.middleware')
 
 const app = express()
@@ -87,8 +92,8 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok', uptime: process.uptime() });
 });
 
-// Global DoS / DDoS Rate Limiter (Render /health is excluded)
-app.use(globalRateLimiter);
+// Global DoS / DDoS Rate Limiter (Temporarily commented out for release; investigate 429 root cause later)
+// app.use(globalRateLimiter);
 
 // Payload size buffer limit tuned to 32kb
 app.use(express.json({ limit: '32kb' }));
@@ -101,8 +106,8 @@ app.use(sanitizeMiddleware);
 app.use(hppMiddleware);
 app.use(express.static('public'))
 
-// Strict Auth Rate Limiter applied early before DB transaction to shield PostgreSQL pool from brute-force
-app.use(['/auth/register', '/auth/forgot-password', '/auth/reset-password'], authRateLimiter);
+// Strict Auth Rate Limiter (Temporarily commented out for release; investigate 429 root cause later)
+// app.use(['/auth/login', '/auth/register', '/auth/forgot-password', '/auth/reset-password'], authRateLimiter);
 
 app.use(setUserContext);
 app.use(dbTransaction); // <-- USE TRANSACTION MIDDLEWARE
