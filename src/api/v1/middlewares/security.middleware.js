@@ -1,6 +1,5 @@
 const helmet = require('helmet');
 const hpp = require('hpp');
-const { rateLimit } = require('express-rate-limit');
 
 /**
  * 1. REST API-Safe Helmet Configuration
@@ -27,60 +26,8 @@ const configuredHelmet = helmet({
  */
 const hppMiddleware = hpp();
 
-/**
- * 3. Global API Rate Limiter
- * - Window: 15 minutes
- * - Limit: 1,000 requests per IP (sufficient for heavy daily operations while preventing DoS flooding)
- * - Excludes Render.com health check probes (/health), PDF test routes, and pre-flight OPTIONS requests
- */
-const globalRateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    limit: 1000, // Max 1,000 requests per windowMs per IP
-    standardHeaders: 'draft-7', // Returns RateLimit headers conforming to RFC standards
-    legacyHeaders: false, // Disables X-RateLimit-* headers
-    skip: (req) => {
-        // Exempt Render health check and pre-flight CORS requests
-        return (
-            req.method === 'OPTIONS' ||
-            req.path === '/health' ||
-            req.path === '/test-pdf'
-        );
-    },
-    handler: (req, res) => {
-        return res.status(429).json({
-            success: false,
-            errorCode: 'RATE_LIMIT_EXCEEDED',
-            status: 429,
-            message: 'Too many requests from this IP. Please try again after 15 minutes.'
-        });
-    }
-});
-
-/**
- * 4. Strict Authentication Rate Limiter
- * - Window: 15 minutes
- * - Limit: 15 attempts per IP on sensitive auth endpoints (/login, /register, /forgot-password, /reset-password)
- * - Blocks brute-force dictionary attacks and credential stuffing
- */
-const authRateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    limit: 15, // Max 15 attempts per windowMs per IP
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    handler: (req, res) => {
-        return res.status(429).json({
-            success: false,
-            errorCode: 'AUTH_RATE_LIMIT_EXCEEDED',
-            status: 429,
-            message: 'Too many authentication attempts. For your security, this IP has been temporarily throttled. Please try again after 15 minutes.'
-        });
-    }
-});
-
 module.exports = {
     configuredHelmet,
-    hppMiddleware,
-    globalRateLimiter,
-    authRateLimiter
+    hppMiddleware
 };
 
